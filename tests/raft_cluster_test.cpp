@@ -1,4 +1,5 @@
 
+
 #include <iostream>
 #include <stdexcept>
 
@@ -68,6 +69,40 @@ int main() {
 
     check("Reject invalid node index", invalidIndexRejected);
 
+    // Test 6: A candidate should win with a majority.
+    RaftCluster electionCluster(3);
+
+    bool electionWon = electionCluster.runElection(0);
+
+    check("Candidate wins election with majority",
+          electionWon);
+
+    // Test 7: Winning candidate should become leader.
+    check("Winning candidate becomes LEADER",
+          electionCluster.getNode(0).getState() == NodeState::LEADER);
+
+    // Test 8: Other nodes should remain followers.
+    check("Other nodes remain FOLLOWERS",
+          electionCluster.getNode(1).getState() == NodeState::FOLLOWER &&
+          electionCluster.getNode(2).getState() == NodeState::FOLLOWER);
+
+    // Test 9: Candidate with an outdated log should lose.
+    RaftCluster outdatedCluster(3);
+
+    // Give the followers newer log information.
+    outdatedCluster.getNode(1).updateLogInfo(5, 2);
+    outdatedCluster.getNode(2).updateLogInfo(5, 2);
+
+    bool outdatedElectionWon = outdatedCluster.runElection(0);
+
+    check("Reject election from candidate with outdated log",
+          !outdatedElectionWon);
+
+    // Test 10: Failed candidate should not become leader.
+    check("Failed candidate does not become LEADER",
+          outdatedCluster.getNode(0).getState() == NodeState::FOLLOWER);
+
+    // Print test summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
     std::cout << "Failed: " << failed << "\n";

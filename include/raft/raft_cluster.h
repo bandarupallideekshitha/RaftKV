@@ -1,4 +1,5 @@
 
+
 #ifndef RAFT_CLUSTER_H
 #define RAFT_CLUSTER_H
 
@@ -20,6 +21,9 @@ public:
     RaftNode& getNode(int index);
 
     const RaftNode& getNode(int index) const;
+
+    // Run a simulated election for the node at the given index.
+    bool runElection(int candidateIndex);
 };
 
 #endif
