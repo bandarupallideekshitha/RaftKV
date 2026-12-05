@@ -15,3 +15,6 @@ build/
 
 # IDE settings
 .vscode/
+
+# Runtime database data
+raftkv_data.txt

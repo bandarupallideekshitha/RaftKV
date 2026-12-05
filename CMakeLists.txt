@@ -1,4 +1,5 @@
 
+
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -9,4 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(raftkv
     src/core/main.cpp
+    src/storage/key_value_store.cpp
 )
+
+target_include_directories(raftkv PRIVATE include)
