@@ -211,12 +211,14 @@ void RaftCluster::sendHeartbeats() {
                 continue;
             }
 
+            // An empty entries vector represents a heartbeat.
             AppendEntriesMessage heartbeat{
                 leader.getNodeId(),
                 nodes[j].getNodeId(),
                 leader.getCurrentTerm(),
                 leader.getLastLogIndex(),
                 leader.getLastLogTerm(),
+                {},
                 0
             };
 

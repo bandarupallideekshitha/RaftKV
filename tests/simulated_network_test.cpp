@@ -126,6 +126,7 @@ int main() {
         2,      // Current term
         0,      // Previous log index
         0,      // Previous log term
+        {},     // Empty entries: this is a heartbeat
         0       // Leader commit index
     };
 
@@ -143,6 +144,7 @@ int main() {
           receivedHeartbeat.term == 2 &&
           receivedHeartbeat.prevLogIndex == 0 &&
           receivedHeartbeat.prevLogTerm == 0 &&
+          receivedHeartbeat.entries.empty() &&
           receivedHeartbeat.leaderCommit == 0);
 
     // Follower sends an acknowledgement.

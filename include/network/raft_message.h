@@ -3,6 +3,9 @@
 #define RAFT_MESSAGE_H
 
 #include <cstdint>
+#include <vector>
+
+#include "raft/log_entry.h"
 
 // Message sent by a candidate requesting a vote.
 struct RequestVoteMessage {
@@ -26,7 +29,7 @@ struct RequestVoteResponseMessage {
 };
 
 // Message sent by a leader to its followers.
-// An empty AppendEntries message acts as a heartbeat.
+// An empty entries vector represents a heartbeat.
 struct AppendEntriesMessage {
     int from;
     int to;
@@ -36,6 +39,10 @@ struct AppendEntriesMessage {
     std::uint64_t prevLogIndex;
     std::uint64_t prevLogTerm;
 
+    // Actual log entries sent by the leader.
+    std::vector<LogEntry> entries;
+
+    // Leader's commit index.
     std::uint64_t leaderCommit;
 };
 

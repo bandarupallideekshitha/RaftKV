@@ -218,6 +218,7 @@ int main() {
         1,   // Leader term
         0,   // Previous log index
         0,   // Previous log term
+        {},  // Empty log entries
         0    // Leader commit index
     };
 
@@ -239,7 +240,7 @@ int main() {
     outdatedHeartbeatNode.becomeFollower(3);
 
     AppendEntriesMessage outdatedHeartbeat{
-        20, 19, 2, 0, 0, 0
+        20, 19, 2, 0, 0, {}, 0
     };
 
     appendResponse =
@@ -258,7 +259,7 @@ int main() {
     higherTermHeartbeatNode.becomeCandidate();
 
     AppendEntriesMessage higherTermHeartbeat{
-        22, 21, 2, 0, 0, 0
+        22, 21, 2, 0, 0, {}, 0
     };
 
     appendResponse =
@@ -278,7 +279,7 @@ int main() {
     candidateHeartbeatNode.becomeCandidate();
 
     AppendEntriesMessage sameTermCandidateHeartbeat{
-        24, 23, 1, 0, 0, 0
+        24, 23, 1, 0, 0, {}, 0
     };
 
     appendResponse =
@@ -297,7 +298,7 @@ int main() {
     existingLeader.becomeLeader();
 
     AppendEntriesMessage sameTermLeaderHeartbeat{
-        26, 25, 1, 0, 0, 0
+        26, 25, 1, 0, 0, {}, 0
     };
 
     appendResponse =
@@ -314,7 +315,7 @@ int main() {
     indexMismatchNode.updateLogInfo(5, 3);
 
     AppendEntriesMessage wrongIndexHeartbeat{
-        28, 27, 3, 4, 3, 0
+        28, 27, 3, 4, 3, {}, 0
     };
 
     appendResponse =
@@ -330,7 +331,7 @@ int main() {
     termMismatchNode.updateLogInfo(5, 3);
 
     AppendEntriesMessage wrongTermHeartbeat{
-        30, 29, 3, 5, 2, 0
+        30, 29, 3, 5, 2, {}, 0
     };
 
     appendResponse =
@@ -343,7 +344,7 @@ int main() {
     RaftNode invalidSenderNode(31);
 
     AppendEntriesMessage invalidSenderHeartbeat{
-        0, 31, 1, 0, 0, 0
+        0, 31, 1, 0, 0, {}, 0
     };
 
     appendResponse =
@@ -356,7 +357,7 @@ int main() {
     RaftNode selfMessageNode(32);
 
     AppendEntriesMessage selfHeartbeat{
-        32, 32, 1, 0, 0, 0
+        32, 32, 1, 0, 0, {}, 0
     };
 
     appendResponse =
