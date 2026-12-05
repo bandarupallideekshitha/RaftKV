@@ -5,72 +5,97 @@
 
 #include "storage/key_value_store.h"
 
-int main() {
+// Run benchmark for a given number of records.
+void runBenchmark(int numberOfRecords) {
     KeyValueStore database;
+    std::string retrievedValue;
 
-    const int numberOfRecords = 10000;
+    std::cout << "\n----------------------------------\n";
+    std::cout << "Testing " << numberOfRecords << " records\n";
+    std::cout << "----------------------------------\n";
 
-    std::cout << "===== RaftKV Storage Benchmark =====\n\n";
+    // Measure insertion.
+    auto insertStart = std::chrono::steady_clock::now();
 
-    // Measure insertion time.
-    auto insertStart = std::chrono::high_resolution_clock::now();
+    bool insertSuccess = true;
 
     for (int i = 0; i < numberOfRecords; i++) {
         std::string key = "key" + std::to_string(i);
         std::string value = "value" + std::to_string(i);
 
-        database.put(key, value);
+        if (!database.put(key, value)) {
+            insertSuccess = false;
+            break;
+        }
     }
 
-    auto insertEnd = std::chrono::high_resolution_clock::now();
+    auto insertEnd = std::chrono::steady_clock::now();
 
-    auto insertTime =
+    double insertTime =
         std::chrono::duration<double, std::milli>(
             insertEnd - insertStart
         ).count();
 
-    std::cout << "Records inserted: " << numberOfRecords << "\n";
-    std::cout << "Insertion time: " << insertTime << " ms\n\n";
+    // Measure retrieval.
+    auto getStart = std::chrono::steady_clock::now();
 
-    // Measure retrieval time.
-    std::string retrievedValue;
-
-    auto getStart = std::chrono::high_resolution_clock::now();
+    bool getSuccess = true;
 
     for (int i = 0; i < numberOfRecords; i++) {
         std::string key = "key" + std::to_string(i);
 
-        database.get(key, retrievedValue);
+        if (!database.get(key, retrievedValue) ||
+            retrievedValue != "value" + std::to_string(i)) {
+            getSuccess = false;
+            break;
+        }
     }
 
-    auto getEnd = std::chrono::high_resolution_clock::now();
+    auto getEnd = std::chrono::steady_clock::now();
 
-    auto getTime =
+    double getTime =
         std::chrono::duration<double, std::milli>(
             getEnd - getStart
         ).count();
 
-    std::cout << "Records retrieved: " << numberOfRecords << "\n";
-    std::cout << "Retrieval time: " << getTime << " ms\n\n";
+    // Measure deletion.
+    auto deleteStart = std::chrono::steady_clock::now();
 
-    // Measure deletion time.
-    auto deleteStart = std::chrono::high_resolution_clock::now();
+    bool deleteSuccess = true;
 
     for (int i = 0; i < numberOfRecords; i++) {
         std::string key = "key" + std::to_string(i);
 
-        database.remove(key);
+        if (!database.remove(key)) {
+            deleteSuccess = false;
+            break;
+        }
     }
 
-    auto deleteEnd = std::chrono::high_resolution_clock::now();
+    auto deleteEnd = std::chrono::steady_clock::now();
 
-    auto deleteTime =
+    double deleteTime =
         std::chrono::duration<double, std::milli>(
             deleteEnd - deleteStart
         ).count();
 
-    std::cout << "Records deleted: " << numberOfRecords << "\n";
-    std::cout << "Deletion time: " << deleteTime << " ms\n";
+    // Display results.
+    std::cout << "Insertion: " << insertTime << " ms"
+              << " | " << (insertSuccess ? "PASS" : "FAIL") << "\n";
+
+    std::cout << "Retrieval: " << getTime << " ms"
+              << " | " << (getSuccess ? "PASS" : "FAIL") << "\n";
+
+    std::cout << "Deletion:  " << deleteTime << " ms"
+              << " | " << (deleteSuccess ? "PASS" : "FAIL") << "\n";
+}
+
+int main() {
+    std::cout << "===== RaftKV Scalability Benchmark =====\n";
+
+    runBenchmark(1000);
+    runBenchmark(10000);
+    runBenchmark(100000);
 
     std::cout << "\n===== Benchmark Completed =====\n";
 
