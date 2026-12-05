@@ -1,21 +1,28 @@
 
 
+
 #include "storage/key_value_store.h"
 
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <unordered_map>
+#include <filesystem>
+#include <system_error>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 bool KeyValueStore::put(const std::string& key, const std::string& value) {
-    // Reject empty keys.
     if (key.empty()) {
         return false;
     }
 
-    // Insert a new key or update an existing key.
     data[key] = value;
-
     return true;
 }
 
@@ -41,8 +48,18 @@ bool KeyValueStore::remove(const std::string& key) {
     return true;
 }
 
+// Save using a temporary file and replace the old file.
 bool KeyValueStore::saveToFile(const std::string& filename) {
-    std::ofstream file(filename);
+    std::filesystem::path destinationPath(filename);
+    std::filesystem::path temporaryPath = destinationPath;
+
+    temporaryPath += ".tmp";
+
+    // Step 1: Write data into a temporary file.
+    std::ofstream file(
+        temporaryPath,
+        std::ios::out | std::ios::trunc | std::ios::binary
+    );
 
     if (!file.is_open()) {
         return false;
@@ -53,9 +70,59 @@ bool KeyValueStore::saveToFile(const std::string& filename) {
              << std::quoted(entry.second) << "\n";
     }
 
+    // Step 2: Verify that writing succeeded.
+    file.flush();
+
+    if (!file) {
+        file.close();
+
+        std::error_code cleanupError;
+        std::filesystem::remove(temporaryPath, cleanupError);
+
+        return false;
+    }
+
     file.close();
 
-    return !file.fail();
+    if (file.fail()) {
+        std::error_code cleanupError;
+        std::filesystem::remove(temporaryPath, cleanupError);
+
+        return false;
+    }
+
+    // Step 3: Replace the destination file.
+#ifdef _WIN32
+
+    bool replaced = MoveFileExW(
+        temporaryPath.c_str(),
+        destinationPath.c_str(),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+    ) != 0;
+
+#else
+
+    std::error_code renameError;
+
+    std::filesystem::rename(
+        temporaryPath,
+        destinationPath,
+        renameError
+    );
+
+    bool replaced = !renameError;
+
+#endif
+
+    // Step 4: Clean up if replacement failed.
+    if (!replaced) {
+        std::error_code cleanupError;
+        std::filesystem::remove(temporaryPath, cleanupError);
+
+        return false;
+    }
+
+    return true;
 }
 
 bool KeyValueStore::loadFromFile(const std::string& filename) {
@@ -102,6 +169,7 @@ bool KeyValueStore::loadFromFile(const std::string& filename) {
         return false;
     }
 
+    // Update existing data only after successful loading.
     data.swap(loadedData);
 
     return true;
