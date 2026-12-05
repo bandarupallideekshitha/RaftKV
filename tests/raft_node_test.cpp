@@ -224,17 +224,10 @@ int main() {
     // Heartbeat and AppendEntries tests.
     std::cout << "\n===== Heartbeat Processing Tests =====\n\n";
 
-    // Test 1 and 2: Accept a valid heartbeat.
     RaftNode heartbeatFollower(17);
 
     AppendEntriesMessage heartbeat{
-        18,
-        17,
-        1,
-        0,
-        0,
-        {},
-        0
+        18, 17, 1, 0, 0, {}, 0
     };
 
     AppendEntriesResponseMessage appendResponse =
@@ -249,7 +242,7 @@ int main() {
           appendResponse.term == 1 &&
           appendResponse.success);
 
-    // Test 3 and 4: Reject an outdated heartbeat.
+    // Reject an outdated heartbeat.
     RaftNode outdatedHeartbeatNode(19);
 
     outdatedHeartbeatNode.becomeFollower(3);
@@ -268,7 +261,7 @@ int main() {
           outdatedHeartbeatNode.getCurrentTerm() == 3 &&
           outdatedHeartbeatNode.getState() == NodeState::FOLLOWER);
 
-    // Test 5 and 6: Accept a higher-term heartbeat.
+    // Accept a higher-term heartbeat.
     RaftNode higherTermHeartbeatNode(21);
 
     higherTermHeartbeatNode.becomeCandidate();
@@ -288,7 +281,7 @@ int main() {
           higherTermHeartbeatNode.getState() == NodeState::FOLLOWER &&
           higherTermHeartbeatNode.getVotedFor() == -1);
 
-    // Test 7: A candidate steps down after a same-term heartbeat.
+    // Candidate steps down after a same-term heartbeat.
     RaftNode candidateHeartbeatNode(23);
 
     candidateHeartbeatNode.becomeCandidate();
@@ -306,7 +299,7 @@ int main() {
           appendResponse.success &&
           candidateHeartbeatNode.getState() == NodeState::FOLLOWER);
 
-    // Test 8: A leader steps down after a same-term heartbeat.
+    // Leader steps down after a same-term heartbeat.
     RaftNode existingLeader(25);
 
     existingLeader.becomeCandidate();
@@ -323,7 +316,7 @@ int main() {
           appendResponse.success &&
           existingLeader.getState() == NodeState::FOLLOWER);
 
-    // Test 9: Reject a heartbeat with a mismatched previous log index.
+    // Reject mismatched previous log index.
     RaftNode indexMismatchNode(27);
 
     indexMismatchNode.becomeFollower(3);
@@ -339,7 +332,7 @@ int main() {
     check("Reject heartbeat with mismatched previous log index",
           !appendResponse.success);
 
-    // Test 10: Reject a heartbeat with a mismatched previous log term.
+    // Reject mismatched previous log term.
     RaftNode termMismatchNode(29);
 
     termMismatchNode.becomeFollower(3);
@@ -355,7 +348,7 @@ int main() {
     check("Reject heartbeat with mismatched previous log term",
           !appendResponse.success);
 
-    // Test 11: Reject an invalid sender.
+    // Reject invalid sender.
     RaftNode invalidSenderNode(31);
 
     AppendEntriesMessage invalidSenderHeartbeat{
@@ -368,7 +361,7 @@ int main() {
     check("Reject heartbeat from invalid sender ID",
           !appendResponse.success);
 
-    // Test 12: Reject a message sent by the node to itself.
+    // Reject a message sent by the node to itself.
     RaftNode selfMessageNode(32);
 
     AppendEntriesMessage selfHeartbeat{
@@ -414,7 +407,7 @@ int main() {
           appendNode.getLastLogIndex() == 2 &&
           appendNode.getLastLogTerm() == 2);
 
-    // Invalid index: the next expected index is 3, not 4.
+    // Reject invalid log entries.
     LogEntry wrongIndexEntry{
         4, 2, LogOperation::PUT, "city", "Hyderabad"
     };
@@ -422,7 +415,6 @@ int main() {
     check("Reject non-sequential log index",
           !appendNode.appendLogEntry(wrongIndexEntry));
 
-    // Reject an entry from a term greater than the node's current term.
     LogEntry futureTermEntry{
         3, 3, LogOperation::PUT, "city", "Hyderabad"
     };
@@ -430,7 +422,6 @@ int main() {
     check("Reject log entry from a future term",
           !appendNode.appendLogEntry(futureTermEntry));
 
-    // Log terms must be non-decreasing.
     LogEntry olderTermEntry{
         3, 1, LogOperation::PUT, "city", "Hyderabad"
     };
@@ -459,6 +450,30 @@ int main() {
           appendNode.getLogEntries().size() == 2 &&
           appendNode.getLastLogIndex() == 2 &&
           appendNode.getLastLogTerm() == 2);
+
+    // Commit index tests.
+    std::cout << "\n===== Commit Index Tests =====\n\n";
+
+    RaftNode commitNode(34);
+
+    check("New node starts with commit index zero",
+          commitNode.getCommitIndex() == 0);
+
+    commitNode.becomeFollower(2);
+
+    LogEntry uncommittedEntry{
+        1, 1, LogOperation::PUT, "course", "C++"
+    };
+
+    bool appendSuccess = commitNode.appendLogEntry(uncommittedEntry);
+
+    check("Append log entry without automatically committing it",
+          appendSuccess &&
+          commitNode.getLastLogIndex() == 1 &&
+          commitNode.getCommitIndex() == 0);
+
+    check("Commit index getter returns current value",
+          commitNode.getCommitIndex() == 0);
 
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";

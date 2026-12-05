@@ -9,14 +9,12 @@
 #include "raft/log_entry.h"
 #include "network/raft_message.h"
 
-// Possible states of a Raft node.
 enum class NodeState {
     FOLLOWER,
     CANDIDATE,
     LEADER
 };
 
-// Response returned when a node receives a vote request.
 struct VoteResponse {
     std::uint64_t term;
     bool voteGranted;
@@ -29,11 +27,14 @@ private:
     std::uint64_t currentTerm;
     int votedFor;
 
-    // Information about the latest log entry.
+    // Latest log entry information.
     std::uint64_t lastLogIndex;
     std::uint64_t lastLogTerm;
 
-    // Stores the actual Raft log entries.
+    // Highest log index known to be committed.
+    std::uint64_t commitIndex;
+
+    // Actual Raft log entries.
     std::vector<LogEntry> logEntries;
 
 public:
@@ -46,18 +47,20 @@ public:
 
     std::uint64_t getLastLogIndex() const;
     std::uint64_t getLastLogTerm() const;
+    std::uint64_t getCommitIndex() const;
 
-    // Get all stored log entries.
     const std::vector<LogEntry>& getLogEntries() const;
 
-    // Add a new entry to the Raft log.
     bool appendLogEntry(const LogEntry& entry);
 
     void becomeFollower(std::uint64_t term);
     void becomeCandidate();
     void becomeLeader();
 
-    void updateLogInfo(std::uint64_t index, std::uint64_t term);
+    void updateLogInfo(
+        std::uint64_t index,
+        std::uint64_t term
+    );
 
     VoteResponse requestVote(
         int candidateId,

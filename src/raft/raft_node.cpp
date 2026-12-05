@@ -1,5 +1,4 @@
 
-
 #include "raft/raft_node.h"
 
 #include <limits>
@@ -12,6 +11,7 @@ RaftNode::RaftNode(int id)
       votedFor(-1),
       lastLogIndex(0),
       lastLogTerm(0),
+      commitIndex(0),
       logEntries() {
 
     if (id <= 0) {
@@ -43,6 +43,10 @@ std::uint64_t RaftNode::getLastLogTerm() const {
     return lastLogTerm;
 }
 
+std::uint64_t RaftNode::getCommitIndex() const {
+    return commitIndex;
+}
+
 const std::vector<LogEntry>& RaftNode::getLogEntries() const {
     return logEntries;
 }
@@ -50,7 +54,6 @@ const std::vector<LogEntry>& RaftNode::getLogEntries() const {
 // Add a new entry to the Raft log.
 bool RaftNode::appendLogEntry(const LogEntry& entry) {
 
-    // Reject an invalid log index.
     if (lastLogIndex == std::numeric_limits<std::uint64_t>::max()) {
         return false;
     }
@@ -59,33 +62,25 @@ bool RaftNode::appendLogEntry(const LogEntry& entry) {
         return false;
     }
 
-    // Reject entries from a future term.
     if (entry.term > currentTerm) {
         return false;
     }
 
-    // Log entry terms must not go backwards.
     if (entry.term < lastLogTerm) {
         return false;
     }
 
-    // Reject empty keys.
     if (entry.key.empty()) {
         return false;
     }
 
-    // Validate the operation.
     if (entry.operation != LogOperation::PUT &&
         entry.operation != LogOperation::DELETE) {
         return false;
     }
 
-    // DELETE entries do not need a value.
-    // PUT entries may contain an empty value.
-
     logEntries.push_back(entry);
 
-    // Update the latest log information.
     lastLogIndex = entry.index;
     lastLogTerm = entry.term;
 
