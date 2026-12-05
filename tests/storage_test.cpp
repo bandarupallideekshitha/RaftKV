@@ -4,6 +4,8 @@
 #include <string>
 #include <fstream>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 
 #include "storage/key_value_store.h"
 
@@ -177,10 +179,59 @@ int main() {
         failed++;
     }
 
+    // Test 13: Preserve existing database when saving fails.
+    const std::string safeFile = "safe_test_data.txt";
+    const std::string blockedPath = safeFile + ".tmp";
+
+    KeyValueStore safeOriginalDatabase;
+    KeyValueStore safeVerificationDatabase;
+
+    // Remove leftovers from an earlier test run.
+    std::error_code cleanupError;
+    std::filesystem::remove_all(blockedPath, cleanupError);
+
+    // First, save the original database.
+    bool initialSave =
+        safeOriginalDatabase.put("status", "original") &&
+        safeOriginalDatabase.saveToFile(safeFile);
+
+    // Create a directory where the temporary file should be.
+    std::error_code directoryError;
+
+    bool directoryCreated =
+        initialSave &&
+        std::filesystem::create_directory(blockedPath, directoryError);
+
+    // Attempt to save updated data.
+    bool updatedData =
+        directoryCreated &&
+        safeOriginalDatabase.put("status", "updated");
+
+    bool failedSave =
+        updatedData &&
+        !safeOriginalDatabase.saveToFile(safeFile);
+
+    // Verify that the original database is still unchanged.
+    bool originalPreserved =
+        safeVerificationDatabase.loadFromFile(safeFile) &&
+        safeVerificationDatabase.get("status", value) &&
+        value == "original";
+
+    if (initialSave && directoryCreated &&
+        failedSave && originalPreserved) {
+        std::cout << "[PASS] Preserve database after failed saving\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Preserve database after failed saving\n";
+        failed++;
+    }
+
     // Remove temporary test files.
     std::remove(validFile.c_str());
     std::remove(corruptFile.c_str());
     std::remove(updateFile.c_str());
+    std::filesystem::remove_all(blockedPath, cleanupError);
+    std::remove(safeFile.c_str());
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
