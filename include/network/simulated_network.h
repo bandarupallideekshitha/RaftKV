@@ -1,0 +1,51 @@
+
+#ifndef SIMULATED_NETWORK_H
+#define SIMULATED_NETWORK_H
+
+#include <unordered_map>
+#include <queue>
+#include <vector>
+#include <stdexcept>
+
+#include "network/raft_message.h"
+
+class SimulatedNetwork {
+private:
+    // Messages waiting to be received by each node.
+    std::unordered_map<int, std::queue<RequestVoteMessage>> voteRequests;
+
+    std::unordered_map<int, std::queue<RequestVoteResponseMessage>> voteResponses;
+
+    // Nodes that are currently available.
+    std::unordered_map<int, bool> nodeAvailability;
+
+public:
+    // Register a node in the simulated network.
+    void registerNode(int nodeId);
+
+    // Change node availability.
+    void setNodeAvailability(int nodeId, bool available);
+
+    // Check whether a node is available.
+    bool isNodeAvailable(int nodeId) const;
+
+    // Send a vote request.
+    bool sendVoteRequest(const RequestVoteMessage& message);
+
+    // Receive the next vote request.
+    bool receiveVoteRequest(
+        int nodeId,
+        RequestVoteMessage& message
+    );
+
+    // Send a vote response.
+    bool sendVoteResponse(const RequestVoteResponseMessage& message);
+
+    // Receive the next vote response.
+    bool receiveVoteResponse(
+        int nodeId,
+        RequestVoteResponseMessage& message
+    );
+};
+
+#endif

@@ -2,6 +2,7 @@
 
 
 
+
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -52,3 +53,11 @@ add_executable(raft_cluster_tests
 )
 
 target_include_directories(raft_cluster_tests PRIVATE include)
+
+# Simulated network testing application
+add_executable(simulated_network_tests
+    tests/simulated_network_test.cpp
+    src/network/simulated_network.cpp
+)
+
+target_include_directories(simulated_network_tests PRIVATE include)
