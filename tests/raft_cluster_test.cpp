@@ -89,8 +89,11 @@ int main() {
     // Test 9: Candidate with an outdated log should lose.
     RaftCluster outdatedCluster(3);
 
-    // Give the followers newer log information.
+    // Give the followers newer terms and log information.
+    outdatedCluster.getNode(1).becomeFollower(2);
     outdatedCluster.getNode(1).updateLogInfo(5, 2);
+
+    outdatedCluster.getNode(2).becomeFollower(2);
     outdatedCluster.getNode(2).updateLogInfo(5, 2);
 
     bool outdatedElectionWon = outdatedCluster.runElection(0);
@@ -101,6 +104,18 @@ int main() {
     // Test 10: Failed candidate should not become leader.
     check("Failed candidate does not become LEADER",
           outdatedCluster.getNode(0).getState() == NodeState::FOLLOWER);
+
+    // Test 11: Candidate should step down after discovering a higher term.
+    check("Candidate updates to the higher term",
+          outdatedCluster.getNode(0).getCurrentTerm() == 2);
+
+    // Test 12: Candidate should remain a follower after stepping down.
+    check("Candidate steps down to FOLLOWER",
+          outdatedCluster.getNode(0).getState() == NodeState::FOLLOWER);
+
+    // Test 13: Candidate should clear its old vote after higher term.
+    check("Candidate clears its old vote",
+          outdatedCluster.getNode(0).getVotedFor() == -1);
 
     // Print test summary.
     std::cout << "\n===== Test Summary =====\n";

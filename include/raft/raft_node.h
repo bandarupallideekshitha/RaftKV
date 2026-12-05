@@ -5,10 +5,17 @@
 
 #include <cstdint>
 
+// Possible states of a Raft node.
 enum class NodeState {
     FOLLOWER,
     CANDIDATE,
     LEADER
+};
+
+// Response returned when a node receives a vote request.
+struct VoteResponse {
+    std::uint64_t term;
+    bool voteGranted;
 };
 
 class RaftNode {
@@ -27,10 +34,10 @@ private:
     std::uint64_t lastLogTerm;
 
 public:
-    // Constructor
+    // Constructor.
     explicit RaftNode(int id);
 
-    // Get node information
+    // Get node information.
     int getNodeId() const;
 
     NodeState getState() const;
@@ -43,21 +50,21 @@ public:
 
     std::uint64_t getLastLogTerm() const;
 
-    // Change node state
+    // Change node state.
     void becomeFollower(std::uint64_t term);
 
     void becomeCandidate();
 
     void becomeLeader();
 
-    // Update log information
+    // Update log information.
     void updateLogInfo(
         std::uint64_t index,
         std::uint64_t term
     );
 
-    // Raft voting
-    bool requestVote(
+    // Process a vote request and return the voting response.
+    VoteResponse requestVote(
         int candidateId,
         std::uint64_t term,
         std::uint64_t candidateLastLogIndex,

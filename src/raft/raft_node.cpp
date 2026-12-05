@@ -1,6 +1,10 @@
 
 
+
 #include "raft/raft_node.h"
+
+#include <limits>
+#include <stdexcept>
 
 RaftNode::RaftNode(int id)
     : nodeId(id),
@@ -9,6 +13,10 @@ RaftNode::RaftNode(int id)
       votedFor(-1),
       lastLogIndex(0),
       lastLogTerm(0) {
+
+    if (id <= 0) {
+        throw std::invalid_argument("Node ID must be positive.");
+    }
 }
 
 int RaftNode::getNodeId() const {
@@ -45,12 +53,22 @@ void RaftNode::becomeFollower(std::uint64_t term) {
 }
 
 void RaftNode::becomeCandidate() {
+    if (currentTerm == std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("Raft term limit reached.");
+    }
+
     state = NodeState::CANDIDATE;
     currentTerm++;
     votedFor = nodeId;
 }
 
 void RaftNode::becomeLeader() {
+    if (state != NodeState::CANDIDATE) {
+        throw std::logic_error(
+            "Only a candidate can become a leader."
+        );
+    }
+
     state = NodeState::LEADER;
 }
 
@@ -58,19 +76,30 @@ void RaftNode::updateLogInfo(
     std::uint64_t index,
     std::uint64_t term
 ) {
+    if (term > currentTerm) {
+        throw std::invalid_argument(
+            "Log entry term cannot exceed current term."
+        );
+    }
+
     lastLogIndex = index;
     lastLogTerm = term;
 }
 
-bool RaftNode::requestVote(
+VoteResponse RaftNode::requestVote(
     int candidateId,
     std::uint64_t term,
     std::uint64_t candidateLastLogIndex,
     std::uint64_t candidateLastLogTerm
 ) {
+    // Reject invalid candidate IDs.
+    if (candidateId <= 0) {
+        return {currentTerm, false};
+    }
+
     // Reject outdated election terms.
     if (term < currentTerm) {
-        return false;
+        return {currentTerm, false};
     }
 
     // Update term when a newer request arrives.
@@ -79,19 +108,13 @@ bool RaftNode::requestVote(
     }
 
     // Check whether the candidate's log is up-to-date.
-    bool candidateLogIsUpToDate = false;
+    bool candidateLogIsUpToDate =
+        candidateLastLogTerm > lastLogTerm ||
+        (candidateLastLogTerm == lastLogTerm &&
+         candidateLastLogIndex >= lastLogIndex);
 
-    if (candidateLastLogTerm > lastLogTerm) {
-        candidateLogIsUpToDate = true;
-    }
-    else if (candidateLastLogTerm == lastLogTerm &&
-             candidateLastLogIndex >= lastLogIndex) {
-        candidateLogIsUpToDate = true;
-    }
-
-    // Reject candidates with outdated logs.
     if (!candidateLogIsUpToDate) {
-        return false;
+        return {currentTerm, false};
     }
 
     // Grant a vote if no vote has been given
@@ -99,8 +122,9 @@ bool RaftNode::requestVote(
     if (votedFor == -1 || votedFor == candidateId) {
         votedFor = candidateId;
         state = NodeState::FOLLOWER;
-        return true;
+
+        return {currentTerm, true};
     }
 
-    return false;
+    return {currentTerm, false};
 }

@@ -1,4 +1,5 @@
 
+
 #include "raft/raft_cluster.h"
 
 #include <stdexcept>
@@ -60,15 +61,21 @@ bool RaftCluster::runElection(int candidateIndex) {
 
         RaftNode& otherNode = nodes[i];
 
-        bool voteGranted = otherNode.requestVote(
+        VoteResponse response = otherNode.requestVote(
             candidate.getNodeId(),
             candidate.getCurrentTerm(),
             candidate.getLastLogIndex(),
             candidate.getLastLogTerm()
         );
 
+        // A higher term means this candidate is outdated.
+        if (response.term > candidate.getCurrentTerm()) {
+            candidate.becomeFollower(response.term);
+            return false;
+        }
+
         // Count the vote if it is granted.
-        if (voteGranted) {
+        if (response.voteGranted) {
             votesReceived++;
         }
     }
