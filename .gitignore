@@ -1,0 +1,17 @@
+# CMake build directory
+build/
+
+# Executable files
+*.exe
+*.out
+
+# Object files
+*.o
+*.obj
+
+# Debug files
+*.pdb
+*.ilk
+
+# IDE settings
+.vscode/
