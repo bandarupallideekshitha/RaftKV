@@ -24,3 +24,10 @@ add_executable(storage_tests
 )
 
 target_include_directories(storage_tests PRIVATE include)
+# Storage performance benchmark
+add_executable(storage_benchmark
+    benchmarks/storage_benchmark.cpp
+    src/storage/key_value_store.cpp
+)
+
+target_include_directories(storage_benchmark PRIVATE include)
