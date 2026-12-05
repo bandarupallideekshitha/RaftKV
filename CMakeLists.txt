@@ -13,6 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_executable(raftkv
     src/core/main.cpp
     src/storage/key_value_store.cpp
+    src/raft/raft_node.cpp
 )
 
 target_include_directories(raftkv PRIVATE include)
@@ -24,6 +25,7 @@ add_executable(storage_tests
 )
 
 target_include_directories(storage_tests PRIVATE include)
+
 # Storage performance benchmark
 add_executable(storage_benchmark
     benchmarks/storage_benchmark.cpp
@@ -31,3 +33,22 @@ add_executable(storage_benchmark
 )
 
 target_include_directories(storage_benchmark PRIVATE include)
+
+# Raft node testing application
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/raft_node_test.cpp")
+
+    add_executable(raft_node_tests
+        tests/raft_node_test.cpp
+        src/raft/raft_node.cpp
+    )
+
+    target_include_directories(raft_node_tests PRIVATE include)
+
+else()
+
+    message(FATAL_ERROR
+        "Missing file: tests/raft_node_test.cpp. "
+        "Please save it inside the tests folder."
+    )
+
+endif()
