@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <iomanip>
+#include <unordered_map>
 
 void KeyValueStore::put(const std::string& key, const std::string& value) {
     data[key] = value;
@@ -44,7 +45,8 @@ bool KeyValueStore::saveToFile(const std::string& filename) {
     }
 
     file.close();
-    return true;
+
+    return !file.fail();
 }
 
 bool KeyValueStore::loadFromFile(const std::string& filename) {
@@ -54,15 +56,34 @@ bool KeyValueStore::loadFromFile(const std::string& filename) {
         return false;
     }
 
-    data.clear();
+    std::unordered_map<std::string, std::string> loadedData;
 
     std::string key;
     std::string value;
 
-    while (file >> std::quoted(key) >> std::quoted(value)) {
-        data[key] = value;
+    while (true) {
+        file >> std::ws;
+
+        if (file.eof()) {
+            break;
+        }
+
+        if (!(file >> std::quoted(key))) {
+            return false;
+        }
+
+        if (!(file >> std::quoted(value))) {
+            return false;
+        }
+
+        loadedData[key] = value;
     }
 
-    file.close();
+    if (file.bad()) {
+        return false;
+    }
+
+    data.swap(loadedData);
+
     return true;
 }

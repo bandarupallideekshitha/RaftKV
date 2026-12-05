@@ -6,34 +6,22 @@
 
 int main() {
     KeyValueStore database;
-    const std::string filename = "raftkv_data.txt";
     std::string value;
 
-    database.put("college", "B V Raju Institute of Technology");
-    database.put("message", "Hello RaftKV Database");
+    if (database.loadFromFile("empty_database.txt")) {
+        std::cout << "Database file opened successfully.\n";
 
-    if (!database.saveToFile(filename)) {
-        std::cerr << "Save failed!\n";
-        return 1;
-    }
+        if (database.get("college", value)) {
+            std::cout << "College: " << value << "\n";
+        }
 
-    std::cout << "Data saved.\n";
-
-    KeyValueStore recovered;
-
-    if (!recovered.loadFromFile(filename)) {
-        std::cerr << "Load failed!\n";
-        return 1;
-    }
-
-    std::cout << "Data loaded.\n";
-
-    if (recovered.get("college", value)) {
-        std::cout << "College: " << value << "\n";
-    }
-
-    if (recovered.get("message", value)) {
-        std::cout << "Message: " << value << "\n";
+        if (database.get("message", value)) {
+            std::cout << "Message: " << value << "\n";
+        } else {
+            std::cout << "Message record not found.\n";
+        }
+    } else {
+        std::cout << "Database loading failed.\n";
     }
 
     return 0;
