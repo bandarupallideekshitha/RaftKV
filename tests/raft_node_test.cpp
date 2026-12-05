@@ -475,6 +475,167 @@ int main() {
     check("Commit index getter returns current value",
           commitNode.getCommitIndex() == 0);
 
+    // AppendEntries log replication tests.
+    std::cout << "\n===== AppendEntries Log Replication Tests =====\n\n";
+
+    RaftNode replicationFollower(35);
+    replicationFollower.becomeFollower(2);
+
+    LogEntry existingEntry{
+        1, 1, LogOperation::PUT, "name", "Alice"
+    };
+
+    replicationFollower.appendLogEntry(existingEntry);
+
+    LogEntry replicatedEntry{
+        2, 2, LogOperation::PUT, "city", "Hyderabad"
+    };
+
+    AppendEntriesMessage replicationMessage{
+        36,
+        35,
+        2,
+        1,
+        1,
+        {replicatedEntry},
+        0
+    };
+
+    appendResponse =
+        replicationFollower.handleAppendEntries(replicationMessage);
+
+    check("Accept AppendEntries with a valid new log entry",
+          appendResponse.success);
+
+    check("Store the replicated log entry",
+          replicationFollower.getLogEntries().size() == 2 &&
+          replicationFollower.getLogEntries()[1].key == "city" &&
+          replicationFollower.getLogEntries()[1].value == "Hyderabad");
+
+    check("Update log metadata after replication",
+          replicationFollower.getLastLogIndex() == 2 &&
+          replicationFollower.getLastLogTerm() == 2);
+
+    // Log conflict resolution tests.
+    std::cout << "\n===== Log Conflict Resolution Tests =====\n\n";
+
+    RaftNode conflictFollower(37);
+    conflictFollower.becomeFollower(3);
+
+    LogEntry conflictEntry1{
+        1, 1, LogOperation::PUT, "name", "Alice"
+    };
+
+    LogEntry conflictEntry2{
+        2, 2, LogOperation::PUT, "city", "OldCity"
+    };
+
+    LogEntry conflictEntry3{
+        3, 2, LogOperation::PUT, "course", "OldCourse"
+    };
+
+    conflictFollower.appendLogEntry(conflictEntry1);
+    conflictFollower.appendLogEntry(conflictEntry2);
+    conflictFollower.appendLogEntry(conflictEntry3);
+
+    LogEntry replacementEntry2{
+        2, 3, LogOperation::PUT, "city", "Hyderabad"
+    };
+
+    LogEntry replacementEntry3{
+        3, 3, LogOperation::PUT, "course", "C++"
+    };
+
+    AppendEntriesMessage conflictMessage{
+        38,
+        37,
+        3,
+        1,
+        1,
+        {replacementEntry2, replacementEntry3},
+        0
+    };
+
+    appendResponse =
+        conflictFollower.handleAppendEntries(conflictMessage);
+
+    check("Accept leader entries that replace a conflicting suffix",
+          appendResponse.success);
+
+    check("Replace conflicting entry with leader entry",
+          conflictFollower.getLogEntries().size() == 3 &&
+          conflictFollower.getLogEntries()[1].term == 3 &&
+          conflictFollower.getLogEntries()[1].value == "Hyderabad");
+
+    check("Remove old suffix and store replacement entry",
+          conflictFollower.getLogEntries().size() == 3 &&
+          conflictFollower.getLogEntries()[2].term == 3 &&
+          conflictFollower.getLogEntries()[2].value == "C++");
+
+    check("Update metadata after conflict resolution",
+          conflictFollower.getLastLogIndex() == 3 &&
+          conflictFollower.getLastLogTerm() == 3);
+
+    // A committed entry must never be overwritten.
+    RaftNode committedFollower(39);
+    committedFollower.becomeFollower(2);
+
+    LogEntry committedEntry1{
+        1, 1, LogOperation::PUT, "account", "A"
+    };
+
+    LogEntry committedEntry2{
+        2, 2, LogOperation::PUT, "balance", "100"
+    };
+
+    committedFollower.appendLogEntry(committedEntry1);
+    committedFollower.appendLogEntry(committedEntry2);
+
+    // Advance commit index to 1 using a valid leader message.
+    AppendEntriesMessage commitMessage{
+        40,
+        39,
+        2,
+        2,
+        2,
+        {},
+        1
+    };
+
+    appendResponse =
+        committedFollower.handleAppendEntries(commitMessage);
+
+    check("Update follower commit index from leader commit index",
+          appendResponse.success &&
+          committedFollower.getCommitIndex() == 1);
+
+    LogEntry illegalReplacement{
+        1, 2, LogOperation::PUT, "account", "B"
+    };
+
+    AppendEntriesMessage overwriteCommittedMessage{
+        40,
+        39,
+        2,
+        0,
+        0,
+        {illegalReplacement},
+        1
+    };
+
+    appendResponse =
+        committedFollower.handleAppendEntries(
+            overwriteCommittedMessage
+        );
+
+    check("Reject replacement of an already committed entry",
+          !appendResponse.success);
+
+    check("Preserve committed entry after rejected replacement",
+          committedFollower.getLogEntries().size() == 2 &&
+          committedFollower.getLogEntries()[0].value == "A" &&
+          committedFollower.getCommitIndex() == 1);
+
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';

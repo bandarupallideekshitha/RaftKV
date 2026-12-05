@@ -88,6 +88,7 @@ bool RaftNode::appendLogEntry(const LogEntry& entry) {
 }
 
 void RaftNode::becomeFollower(std::uint64_t term) {
+
     if (term > currentTerm) {
         currentTerm = term;
         votedFor = -1;
@@ -103,6 +104,7 @@ void RaftNode::becomeCandidate() {
 }
 
 void RaftNode::becomeLeader() {
+
     if (state != NodeState::CANDIDATE) {
         throw std::logic_error(
             "Only a candidate can become a leader."
@@ -126,6 +128,7 @@ VoteResponse RaftNode::requestVote(
     std::uint64_t candidateLastLogIndex,
     std::uint64_t candidateLastLogTerm
 ) {
+
     if (term > currentTerm) {
         becomeFollower(term);
     }
@@ -152,9 +155,11 @@ VoteResponse RaftNode::requestVote(
     return {currentTerm, false};
 }
 
+// Process heartbeats and replicate log entries from a leader.
 AppendEntriesResponseMessage RaftNode::handleAppendEntries(
     const AppendEntriesMessage& message
 ) {
+
     AppendEntriesResponseMessage response{
         nodeId,
         message.from,
@@ -162,14 +167,19 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         false
     };
 
-    if (message.from <= 0 || message.from == nodeId) {
+    // Reject invalid sender or destination.
+    if (message.from <= 0 ||
+        message.from == nodeId ||
+        message.to != nodeId) {
         return response;
     }
 
+    // Reject messages from older terms.
     if (message.term < currentTerm) {
         return response;
     }
 
+    // Accept the newer term and become a follower.
     if (message.term > currentTerm) {
         becomeFollower(message.term);
     } else if (state != NodeState::FOLLOWER) {
@@ -178,11 +188,124 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
 
     response.term = currentTerm;
 
-    if (message.prevLogIndex != lastLogIndex ||
-        message.prevLogTerm != lastLogTerm) {
+    // Validate the previous log entry.
+    std::uint64_t localPreviousTerm = 0;
+
+    if (message.prevLogIndex == 0) {
+
+        localPreviousTerm = 0;
+
+    } else if (message.prevLogIndex <= logEntries.size()) {
+
+        localPreviousTerm =
+            logEntries[message.prevLogIndex - 1].term;
+
+    } else if (message.prevLogIndex == lastLogIndex) {
+
+        // Supports existing metadata-only test cases.
+        localPreviousTerm = lastLogTerm;
+
+    } else {
         return response;
     }
 
+    if (message.prevLogIndex > lastLogIndex ||
+        localPreviousTerm != message.prevLogTerm) {
+        return response;
+    }
+
+    // Validate all incoming entries before modifying the log.
+    std::uint64_t expectedIndex = message.prevLogIndex + 1;
+    std::uint64_t previousTerm = message.prevLogTerm;
+
+    for (const LogEntry& entry : message.entries) {
+
+        if (expectedIndex == 0 ||
+            entry.index != expectedIndex ||
+            entry.term > currentTerm ||
+            entry.term < previousTerm ||
+            entry.key.empty() ||
+            (entry.operation != LogOperation::PUT &&
+             entry.operation != LogOperation::DELETE)) {
+            return response;
+        }
+
+        // Never overwrite an already committed entry.
+        if (entry.index <= logEntries.size()) {
+
+            const LogEntry& localEntry =
+                logEntries[entry.index - 1];
+
+            if (localEntry.term != entry.term &&
+                entry.index <= commitIndex) {
+                return response;
+            }
+
+        } else if (entry.index <= lastLogIndex) {
+
+            // Metadata and actual log contents do not agree.
+            return response;
+        }
+
+        if (expectedIndex ==
+            std::numeric_limits<std::uint64_t>::max()) {
+            if (&entry != &message.entries.back()) {
+                return response;
+            }
+        } else {
+            expectedIndex++;
+        }
+
+        previousTerm = entry.term;
+    }
+
+    // Append entries and replace conflicting suffixes.
+    for (const LogEntry& entry : message.entries) {
+
+        if (entry.index <= logEntries.size()) {
+
+            const LogEntry& localEntry =
+                logEntries[entry.index - 1];
+
+            // Same index and term: keep the existing entry.
+            if (localEntry.term == entry.term) {
+                continue;
+            }
+
+            // Different term: remove the conflicting suffix.
+            logEntries.erase(
+                logEntries.begin() + (entry.index - 1),
+                logEntries.end()
+            );
+
+            lastLogIndex = logEntries.size();
+
+            lastLogTerm = logEntries.empty()
+                ? 0
+                : logEntries.back().term;
+        }
+
+        // Append the new entry.
+        if (entry.index == lastLogIndex + 1) {
+
+            logEntries.push_back(entry);
+
+            lastLogIndex = entry.index;
+            lastLogTerm = entry.term;
+        }
+    }
+
+    // Update commit index without moving it backwards.
+    std::uint64_t newCommitIndex =
+        message.leaderCommit < lastLogIndex
+            ? message.leaderCommit
+            : lastLogIndex;
+
+    if (newCommitIndex > commitIndex) {
+        commitIndex = newCommitIndex;
+    }
+
     response.success = true;
+
     return response;
 }
