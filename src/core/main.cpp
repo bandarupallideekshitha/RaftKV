@@ -8,24 +8,36 @@ int main() {
     KeyValueStore database;
     std::string value;
 
-    // Insert existing data.
-    database.put("name", "RaftKV");
-    database.put("language", "C++");
+    std::cout << "=== RaftKV Storage Validation Test ===\n\n";
 
-    std::cout << "Original data inserted.\n";
-
-    // Try loading a corrupted database file.
-    if (!database.loadFromFile("empty_database.txt")) {
-        std::cout << "Database loading failed safely.\n";
+    // Test 1: Insert a valid key.
+    if (database.put("name", "RaftKV")) {
+        std::cout << "Valid key inserted successfully.\n";
+    } else {
+        std::cout << "Valid key insertion failed.\n";
     }
 
-    // Check whether original data still exists.
+    // Test 2: Reject an empty key.
+    if (database.put("", "Invalid Data")) {
+        std::cout << "Empty key was accepted unexpectedly!\n";
+    } else {
+        std::cout << "Empty key rejected successfully.\n";
+    }
+
+    // Test 3: Retrieve the valid key.
     if (database.get("name", value)) {
-        std::cout << "Name: " << value << "\n";
+        std::cout << "Retrieved value: " << value << "\n";
+    } else {
+        std::cout << "Key not found.\n";
     }
 
-    if (database.get("language", value)) {
-        std::cout << "Language: " << value << "\n";
+    // Test 4: Update an existing key.
+    if (database.put("name", "RaftKV Database")) {
+        std::cout << "Existing key updated successfully.\n";
+    }
+
+    if (database.get("name", value)) {
+        std::cout << "Updated value: " << value << "\n";
     }
 
     return 0;
