@@ -1,6 +1,9 @@
 
+
 #include <iostream>
 #include <string>
+#include <fstream>
+#include <cstdio>
 
 #include "storage/key_value_store.h"
 
@@ -77,6 +80,82 @@ int main() {
         std::cout << "[FAIL] Reject deletion of missing key\n";
         failed++;
     }
+
+    // Test 8: Save and load multiple records.
+    const std::string validFile = "storage_test_data.txt";
+
+    KeyValueStore originalDatabase;
+    originalDatabase.put("college", "B V Raju Institute of Technology");
+    originalDatabase.put("message", "Hello RaftKV Database");
+
+    KeyValueStore recoveredDatabase;
+
+    if (originalDatabase.saveToFile(validFile) &&
+        recoveredDatabase.loadFromFile(validFile) &&
+        recoveredDatabase.get("college", value) &&
+        value == "B V Raju Institute of Technology" &&
+        recoveredDatabase.get("message", value) &&
+        value == "Hello RaftKV Database") {
+        std::cout << "[PASS] Save and load multiple records\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Save and load multiple records\n";
+        failed++;
+    }
+
+    std::remove(validFile.c_str());
+
+    // Test 9: Reject a missing database file.
+    if (!recoveredDatabase.loadFromFile("missing_test_database.txt")) {
+        std::cout << "[PASS] Reject missing database file\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Reject missing database file\n";
+        failed++;
+    }
+
+    // Test 10: Reject a corrupted file with duplicate keys.
+    const std::string corruptFile = "corrupt_test_data.txt";
+
+    bool corruptFileCreated = false;
+
+    {
+        std::ofstream file(corruptFile);
+
+        if (file.is_open()) {
+            file << "\"college\" \"BVRIT\"\n";
+            file << "\"college\" \"Duplicate College\"\n";
+            corruptFileCreated = !file.fail();
+        }
+    }
+
+    if (corruptFileCreated &&
+        !recoveredDatabase.loadFromFile(corruptFile)) {
+        std::cout << "[PASS] Reject corrupted database file\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Reject corrupted database file\n";
+        failed++;
+    }
+
+    // Test 11: Preserve existing data after failed loading.
+    KeyValueStore safeDatabase;
+    safeDatabase.put("name", "RaftKV");
+
+    if (corruptFileCreated &&
+        !safeDatabase.loadFromFile(corruptFile) &&
+        safeDatabase.get("name", value) &&
+        value == "RaftKV") {
+        std::cout << "[PASS] Preserve data after failed loading\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Preserve data after failed loading\n";
+        failed++;
+    }
+
+    // Remove temporary test files.
+    std::remove(validFile.c_str());
+    std::remove(corruptFile.c_str());
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
