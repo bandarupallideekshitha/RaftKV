@@ -1,0 +1,76 @@
+
+#include <iostream>
+#include <stdexcept>
+
+#include "raft/raft_cluster.h"
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+
+    auto check = [&](const char* name, bool condition) {
+        if (condition) {
+            std::cout << "[PASS] " << name << "\n";
+            passed++;
+        } else {
+            std::cout << "[FAIL] " << name << "\n";
+            failed++;
+        }
+    };
+
+    std::cout << "===== RaftKV Cluster Tests =====\n\n";
+
+    // Test 1: Create a three-node cluster.
+    RaftCluster cluster(3);
+
+    check("Create three-node cluster",
+          cluster.getNodeCount() == 3);
+
+    // Test 2: Check node IDs.
+    check("First node has ID 1",
+          cluster.getNode(0).getNodeId() == 1);
+
+    check("Second node has ID 2",
+          cluster.getNode(1).getNodeId() == 2);
+
+    check("Third node has ID 3",
+          cluster.getNode(2).getNodeId() == 3);
+
+    // Test 3: All nodes should initially be followers.
+    check("First node starts as FOLLOWER",
+          cluster.getNode(0).getState() == NodeState::FOLLOWER);
+
+    check("Second node starts as FOLLOWER",
+          cluster.getNode(1).getState() == NodeState::FOLLOWER);
+
+    check("Third node starts as FOLLOWER",
+          cluster.getNode(2).getState() == NodeState::FOLLOWER);
+
+    // Test 4: Reject invalid node count.
+    bool invalidCountRejected = false;
+
+    try {
+        RaftCluster invalidCluster(0);
+    } catch (const std::invalid_argument&) {
+        invalidCountRejected = true;
+    }
+
+    check("Reject zero-node cluster", invalidCountRejected);
+
+    // Test 5: Reject invalid node index.
+    bool invalidIndexRejected = false;
+
+    try {
+        cluster.getNode(3);
+    } catch (const std::out_of_range&) {
+        invalidIndexRejected = true;
+    }
+
+    check("Reject invalid node index", invalidIndexRejected);
+
+    std::cout << "\n===== Test Summary =====\n";
+    std::cout << "Passed: " << passed << "\n";
+    std::cout << "Failed: " << failed << "\n";
+
+    return failed == 0 ? 0 : 1;
+}

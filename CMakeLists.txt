@@ -1,6 +1,7 @@
 
 
 
+
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -14,6 +15,7 @@ add_executable(raftkv
     src/core/main.cpp
     src/storage/key_value_store.cpp
     src/raft/raft_node.cpp
+    src/raft/raft_cluster.cpp
 )
 
 target_include_directories(raftkv PRIVATE include)
@@ -35,20 +37,18 @@ add_executable(storage_benchmark
 target_include_directories(storage_benchmark PRIVATE include)
 
 # Raft node testing application
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/raft_node_test.cpp")
+add_executable(raft_node_tests
+    tests/raft_node_test.cpp
+    src/raft/raft_node.cpp
+)
 
-    add_executable(raft_node_tests
-        tests/raft_node_test.cpp
-        src/raft/raft_node.cpp
-    )
+target_include_directories(raft_node_tests PRIVATE include)
 
-    target_include_directories(raft_node_tests PRIVATE include)
+# Raft cluster testing application
+add_executable(raft_cluster_tests
+    tests/raft_cluster_test.cpp
+    src/raft/raft_cluster.cpp
+    src/raft/raft_node.cpp
+)
 
-else()
-
-    message(FATAL_ERROR
-        "Missing file: tests/raft_node_test.cpp. "
-        "Please save it inside the tests folder."
-    )
-
-endif()
+target_include_directories(raft_cluster_tests PRIVATE include)
