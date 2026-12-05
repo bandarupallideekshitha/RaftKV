@@ -174,6 +174,85 @@ int main() {
     check("Reject invalid availability index",
           invalidAvailabilityIndexRejected);
 
+    // Test 18: Simulated clock starts at zero.
+    RaftCluster clockCluster(3);
+
+    check("Simulated clock starts at zero",
+          clockCluster.getSimulatedTime() == 0);
+
+    // Test 19: Simulated clock advances.
+    clockCluster.advanceTime(3);
+
+    check("Simulated clock advances by three units",
+          clockCluster.getSimulatedTime() == 3);
+
+    // Test 20: Zero-time advance does not change clock.
+    clockCluster.advanceTime(0);
+
+    check("Zero-time advance does not change clock",
+          clockCluster.getSimulatedTime() == 3);
+
+    // Test 21: Elect a leader for heartbeat testing.
+    RaftCluster heartbeatCluster(3);
+
+    bool heartbeatElection = heartbeatCluster.runElection(0);
+
+    check("Elect leader for heartbeat test",
+          heartbeatElection);
+
+    // Test 22: Followers remain followers while receiving heartbeats.
+    heartbeatCluster.advanceTime(12);
+
+    check("Follower remains FOLLOWER while receiving heartbeats",
+          heartbeatCluster.getNode(1).getState() ==
+              NodeState::FOLLOWER &&
+          heartbeatCluster.getNode(2).getState() ==
+              NodeState::FOLLOWER);
+
+    // Test 23: Leader remains leader while available.
+    check("Leader remains LEADER while available",
+          heartbeatCluster.getNode(0).getState() ==
+          NodeState::LEADER);
+
+    // Test 24: Election starts after follower timeout.
+    RaftCluster timeoutCluster(3);
+
+    timeoutCluster.advanceTime(5);
+
+    check("Election starts after follower timeout",
+          timeoutCluster.getNode(0).getState() ==
+          NodeState::LEADER);
+
+    // Test 25: Initial leader election succeeds.
+    RaftCluster failureCluster(3);
+
+    bool initialElection = failureCluster.runElection(0);
+
+    check("Initial leader election succeeds",
+          initialElection);
+
+    // Allow followers to receive heartbeats.
+    failureCluster.advanceTime(4);
+
+    // Test 26: Make the leader unavailable.
+    failureCluster.setNodeAvailability(0, false);
+
+    // Wait for node 2 (index 1) to reach its timeout.
+    failureCluster.advanceTime(7);
+
+    check("New leader elected after old leader failure",
+          failureCluster.getNode(1).getState() ==
+          NodeState::LEADER);
+
+    // Test 27: Restore the old leader.
+    failureCluster.setNodeAvailability(0, true);
+
+    failureCluster.advanceTime(2);
+
+    check("Recovered old leader steps down",
+          failureCluster.getNode(0).getState() ==
+          NodeState::FOLLOWER);
+
     // Print test summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
