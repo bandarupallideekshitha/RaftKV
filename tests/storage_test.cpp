@@ -226,12 +226,39 @@ int main() {
         failed++;
     }
 
+    // Test 14: Save and load an empty database.
+    const std::string emptyFile = "empty_test_data.txt";
+
+    KeyValueStore emptyDatabase;
+    KeyValueStore emptyLoadedDatabase;
+
+    bool emptySave = emptyDatabase.saveToFile(emptyFile);
+
+    bool emptyLoad =
+        emptySave &&
+        emptyLoadedDatabase.loadFromFile(emptyFile);
+
+    std::string emptyValue;
+
+    bool noRecords =
+        emptyLoad &&
+        !emptyLoadedDatabase.get("missing", emptyValue);
+
+    if (emptySave && emptyLoad && noRecords) {
+        std::cout << "[PASS] Save and load empty database\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Save and load empty database\n";
+        failed++;
+    }
+
     // Remove temporary test files.
     std::remove(validFile.c_str());
     std::remove(corruptFile.c_str());
     std::remove(updateFile.c_str());
     std::filesystem::remove_all(blockedPath, cleanupError);
     std::remove(safeFile.c_str());
+    std::remove(emptyFile.c_str());
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
