@@ -3,6 +3,7 @@
 
 
 
+
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -17,11 +18,12 @@ add_executable(raftkv
     src/storage/key_value_store.cpp
     src/raft/raft_node.cpp
     src/raft/raft_cluster.cpp
+    src/network/simulated_network.cpp
 )
 
 target_include_directories(raftkv PRIVATE include)
 
-# Independent storage testing application
+# Storage testing application
 add_executable(storage_tests
     tests/storage_test.cpp
     src/storage/key_value_store.cpp
@@ -50,6 +52,7 @@ add_executable(raft_cluster_tests
     tests/raft_cluster_test.cpp
     src/raft/raft_cluster.cpp
     src/raft/raft_node.cpp
+    src/network/simulated_network.cpp
 )
 
 target_include_directories(raft_cluster_tests PRIVATE include)

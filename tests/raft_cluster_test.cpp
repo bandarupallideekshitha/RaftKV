@@ -37,7 +37,7 @@ int main() {
     check("Third node has ID 3",
           cluster.getNode(2).getNodeId() == 3);
 
-    // Test 3: All nodes should initially be followers.
+    // Test 3: All nodes initially start as followers.
     check("First node starts as FOLLOWER",
           cluster.getNode(0).getState() == NodeState::FOLLOWER);
 
@@ -69,7 +69,7 @@ int main() {
 
     check("Reject invalid node index", invalidIndexRejected);
 
-    // Test 6: A candidate should win with a majority.
+    // Test 6: Candidate wins with a majority.
     RaftCluster electionCluster(3);
 
     bool electionWon = electionCluster.runElection(0);
@@ -77,19 +77,18 @@ int main() {
     check("Candidate wins election with majority",
           electionWon);
 
-    // Test 7: Winning candidate should become leader.
+    // Test 7: Winning candidate becomes leader.
     check("Winning candidate becomes LEADER",
           electionCluster.getNode(0).getState() == NodeState::LEADER);
 
-    // Test 8: Other nodes should remain followers.
+    // Test 8: Other nodes remain followers.
     check("Other nodes remain FOLLOWERS",
           electionCluster.getNode(1).getState() == NodeState::FOLLOWER &&
           electionCluster.getNode(2).getState() == NodeState::FOLLOWER);
 
-    // Test 9: Candidate with an outdated log should lose.
+    // Test 9: Candidate with outdated log loses.
     RaftCluster outdatedCluster(3);
 
-    // Give the followers newer terms and log information.
     outdatedCluster.getNode(1).becomeFollower(2);
     outdatedCluster.getNode(1).updateLogInfo(5, 2);
 
@@ -101,21 +100,79 @@ int main() {
     check("Reject election from candidate with outdated log",
           !outdatedElectionWon);
 
-    // Test 10: Failed candidate should not become leader.
+    // Test 10: Failed candidate does not become leader.
     check("Failed candidate does not become LEADER",
           outdatedCluster.getNode(0).getState() == NodeState::FOLLOWER);
 
-    // Test 11: Candidate should step down after discovering a higher term.
+    // Test 11: Candidate discovers higher term.
     check("Candidate updates to the higher term",
           outdatedCluster.getNode(0).getCurrentTerm() == 2);
 
-    // Test 12: Candidate should remain a follower after stepping down.
+    // Test 12: Candidate steps down.
     check("Candidate steps down to FOLLOWER",
           outdatedCluster.getNode(0).getState() == NodeState::FOLLOWER);
 
-    // Test 13: Candidate should clear its old vote after higher term.
+    // Test 13: Candidate clears its old vote.
     check("Candidate clears its old vote",
           outdatedCluster.getNode(0).getVotedFor() == -1);
+
+    // Test 14: Election succeeds with one unavailable follower.
+    RaftCluster oneUnavailableCluster(3);
+
+    oneUnavailableCluster.setNodeAvailability(2, false);
+
+    bool oneUnavailableElection =
+        oneUnavailableCluster.runElection(0);
+
+    check("Election succeeds with one unavailable follower",
+          oneUnavailableElection);
+
+    check("Candidate becomes LEADER with one unavailable follower",
+          oneUnavailableCluster.getNode(0).getState() ==
+          NodeState::LEADER);
+
+    // Test 15: Election fails when two followers are unavailable.
+    RaftCluster twoUnavailableCluster(3);
+
+    twoUnavailableCluster.setNodeAvailability(1, false);
+    twoUnavailableCluster.setNodeAvailability(2, false);
+
+    bool twoUnavailableElection =
+        twoUnavailableCluster.runElection(0);
+
+    check("Election fails with two unavailable followers",
+          !twoUnavailableElection);
+
+    check("Candidate remains FOLLOWER without majority",
+          twoUnavailableCluster.getNode(0).getState() ==
+          NodeState::FOLLOWER);
+
+    // Test 16: An unavailable candidate cannot start an election.
+    RaftCluster unavailableCandidateCluster(3);
+
+    unavailableCandidateCluster.setNodeAvailability(0, false);
+
+    bool unavailableCandidateElection =
+        unavailableCandidateCluster.runElection(0);
+
+    check("Unavailable candidate cannot start election",
+          !unavailableCandidateElection);
+
+    check("Unavailable candidate remains FOLLOWER",
+          unavailableCandidateCluster.getNode(0).getState() ==
+          NodeState::FOLLOWER);
+
+    // Test 17: Reject invalid availability index.
+    bool invalidAvailabilityIndexRejected = false;
+
+    try {
+        cluster.setNodeAvailability(3, false);
+    } catch (const std::out_of_range&) {
+        invalidAvailabilityIndexRejected = true;
+    }
+
+    check("Reject invalid availability index",
+          invalidAvailabilityIndexRejected);
 
     // Print test summary.
     std::cout << "\n===== Test Summary =====\n";

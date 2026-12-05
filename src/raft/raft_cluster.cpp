@@ -1,5 +1,6 @@
 
 
+
 #include "raft/raft_cluster.h"
 
 #include <stdexcept>
@@ -13,6 +14,7 @@ RaftCluster::RaftCluster(int numberOfNodes) {
 
     for (int i = 1; i <= numberOfNodes; i++) {
         nodes.emplace_back(i);
+        network.registerNode(i);
     }
 }
 
@@ -36,57 +38,126 @@ const RaftNode& RaftCluster::getNode(int index) const {
     return nodes[index];
 }
 
-// Run a simulated election for the node at the given index.
+// Change node availability using its index.
+void RaftCluster::setNodeAvailability(
+    int nodeIndex,
+    bool available
+) {
+    RaftNode& node = getNode(nodeIndex);
+
+    network.setNodeAvailability(
+        node.getNodeId(),
+        available
+    );
+}
+
+// Run an election using simulated network messages.
 bool RaftCluster::runElection(int candidateIndex) {
 
-    // Get the candidate node.
     RaftNode& candidate = getNode(candidateIndex);
+
+    // An unavailable candidate cannot start an election.
+    if (!network.isNodeAvailable(candidate.getNodeId())) {
+        return false;
+    }
 
     // Start a new election.
     candidate.becomeCandidate();
 
-    // The candidate votes for itself.
     int votesReceived = 1;
 
-    // Calculate the majority required to win.
+    // Calculate the required majority.
     int majority = (getNodeCount() / 2) + 1;
 
-    // Ask every other node for its vote.
+    // Step 1: Send vote requests.
     for (int i = 0; i < getNodeCount(); i++) {
 
-        // A candidate does not request a vote from itself.
+        if (i == candidateIndex) {
+            continue;
+        }
+
+        RequestVoteMessage request{
+            candidate.getNodeId(),
+            nodes[i].getNodeId(),
+            candidate.getCurrentTerm(),
+            candidate.getLastLogIndex(),
+            candidate.getLastLogTerm()
+        };
+
+        network.sendVoteRequest(request);
+    }
+
+    // Step 2: Followers receive and process requests.
+    for (int i = 0; i < getNodeCount(); i++) {
+
         if (i == candidateIndex) {
             continue;
         }
 
         RaftNode& otherNode = nodes[i];
 
-        VoteResponse response = otherNode.requestVote(
-            candidate.getNodeId(),
-            candidate.getCurrentTerm(),
-            candidate.getLastLogIndex(),
-            candidate.getLastLogTerm()
-        );
+        RequestVoteMessage request{};
 
-        // A higher term means this candidate is outdated.
-        if (response.term > candidate.getCurrentTerm()) {
-            candidate.becomeFollower(response.term);
-            return false;
+        if (!network.receiveVoteRequest(
+                otherNode.getNodeId(),
+                request
+            )) {
+            continue;
         }
 
-        // Count the vote if it is granted.
+        VoteResponse response = otherNode.requestVote(
+            request.from,
+            request.term,
+            request.lastLogIndex,
+            request.lastLogTerm
+        );
+
+        RequestVoteResponseMessage responseMessage{
+            otherNode.getNodeId(),
+            request.from,
+            response.term,
+            response.voteGranted
+        };
+
+        network.sendVoteResponse(responseMessage);
+    }
+
+    // Step 3: Collect vote responses.
+    std::uint64_t highestTerm = candidate.getCurrentTerm();
+
+    for (int i = 0; i < getNodeCount() - 1; i++) {
+
+        RequestVoteResponseMessage response{};
+
+        if (!network.receiveVoteResponse(
+                candidate.getNodeId(),
+                response
+            )) {
+            continue;
+        }
+
+        if (response.term > highestTerm) {
+            highestTerm = response.term;
+        }
+
         if (response.voteGranted) {
             votesReceived++;
         }
     }
 
-    // Become leader only after receiving a majority.
+    // Step 4: Step down if a higher term is discovered.
+    if (highestTerm > candidate.getCurrentTerm()) {
+        candidate.becomeFollower(highestTerm);
+        return false;
+    }
+
+    // Step 5: Become leader only with a majority.
     if (votesReceived >= majority) {
         candidate.becomeLeader();
         return true;
     }
 
-    // Election failed: candidate returns to follower state.
+    // Election failed.
     candidate.becomeFollower(candidate.getCurrentTerm());
 
     return false;

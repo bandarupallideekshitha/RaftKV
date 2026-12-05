@@ -1,28 +1,38 @@
 
 
+
 #ifndef RAFT_CLUSTER_H
 #define RAFT_CLUSTER_H
 
 #include <vector>
+
 #include "raft/raft_node.h"
+#include "network/simulated_network.h"
 
 class RaftCluster {
 private:
+    // Stores all Raft nodes.
     std::vector<RaftNode> nodes;
 
+    // Handles communication between nodes.
+    SimulatedNetwork network;
+
 public:
-    // Create a cluster with the given number of nodes.
+    // Create a cluster.
     explicit RaftCluster(int numberOfNodes);
 
     // Get the number of nodes.
     int getNodeCount() const;
 
-    // Access a node using its index.
+    // Access nodes using their index.
     RaftNode& getNode(int index);
 
     const RaftNode& getNode(int index) const;
 
-    // Run a simulated election for the node at the given index.
+    // Change the availability of a node using its index.
+    void setNodeAvailability(int nodeIndex, bool available);
+
+    // Run an election.
     bool runElection(int candidateIndex);
 };
 
