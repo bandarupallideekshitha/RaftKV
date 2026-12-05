@@ -3,6 +3,7 @@
 #include "storage/key_value_store.h"
 
 #include <fstream>
+#include <iomanip>
 
 void KeyValueStore::put(const std::string& key, const std::string& value) {
     data[key] = value;
@@ -38,7 +39,8 @@ bool KeyValueStore::saveToFile(const std::string& filename) {
     }
 
     for (const auto& entry : data) {
-        file << entry.first << " " << entry.second << "\n";
+        file << std::quoted(entry.first) << " "
+             << std::quoted(entry.second) << "\n";
     }
 
     file.close();
@@ -57,7 +59,7 @@ bool KeyValueStore::loadFromFile(const std::string& filename) {
     std::string key;
     std::string value;
 
-    while (file >> key >> value) {
+    while (file >> std::quoted(key) >> std::quoted(value)) {
         data[key] = value;
     }
 

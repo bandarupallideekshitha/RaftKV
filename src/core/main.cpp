@@ -5,22 +5,35 @@
 #include "storage/key_value_store.h"
 
 int main() {
-
     KeyValueStore database;
+    const std::string filename = "raftkv_data.txt";
     std::string value;
 
-    if (database.loadFromFile("raftkv_data.txt")) {
-        std::cout << "Database recovered after restart!\n";
+    database.put("college", "B V Raju Institute of Technology");
+    database.put("message", "Hello RaftKV Database");
 
-        if (database.get("name", value)) {
-            std::cout << "Name: " << value << "\n";
-        }
+    if (!database.saveToFile(filename)) {
+        std::cerr << "Save failed!\n";
+        return 1;
+    }
 
-        if (database.get("language", value)) {
-            std::cout << "Language: " << value << "\n";
-        }
-    } else {
-        std::cout << "Recovery failed!\n";
+    std::cout << "Data saved.\n";
+
+    KeyValueStore recovered;
+
+    if (!recovered.loadFromFile(filename)) {
+        std::cerr << "Load failed!\n";
+        return 1;
+    }
+
+    std::cout << "Data loaded.\n";
+
+    if (recovered.get("college", value)) {
+        std::cout << "College: " << value << "\n";
+    }
+
+    if (recovered.get("message", value)) {
+        std::cout << "Message: " << value << "\n";
     }
 
     return 0;
