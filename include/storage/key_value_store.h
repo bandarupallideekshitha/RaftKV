@@ -13,7 +13,6 @@ private:
 
 public:
     // Insert or update a key-value pair.
-    // Returns false if the key is empty.
     bool put(const std::string& key, const std::string& value);
 
     // Retrieve a value using its key.
@@ -22,7 +21,7 @@ public:
     // Remove a key-value pair.
     bool remove(const std::string& key);
 
-    // Save all records to a file.
+    // Save records using safe file replacement.
     bool saveToFile(const std::string& filename);
 
     // Load records from a file.
