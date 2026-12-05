@@ -3,6 +3,7 @@
 #define RAFT_CLUSTER_H
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "raft/raft_node.h"
@@ -28,42 +29,52 @@ private:
     // Election timeout assigned to each node.
     std::vector<std::uint64_t> electionTimeouts;
 
-    // Heartbeat interval in simulated time units.
-    static constexpr std::uint64_t HEARTBEAT_INTERVAL = 2;
+    // Leader replication state.
+    std::vector<std::uint64_t> nextIndex;
+    std::vector<std::uint64_t> matchIndex;
 
-    // Base election timeout.
+    static constexpr std::uint64_t HEARTBEAT_INTERVAL = 2;
     static constexpr std::uint64_t BASE_ELECTION_TIMEOUT = 5;
 
-    // Send heartbeats from available leaders.
     void sendHeartbeats();
-
-    // Process heartbeat messages received by nodes.
     void processHeartbeats();
 
+    // Initialize replication tracking after an election.
+    void initializeLeaderReplication(int leaderIndex);
+
+    // Replicate the leader's log to available followers.
+    bool replicateToFollowers(int leaderIndex);
+
+    // Find the highest index that can be committed by a majority.
+    bool updateLeaderCommitIndex(int leaderIndex);
+
+    // Tell followers about the updated commit index.
+    void notifyFollowersOfCommit(int leaderIndex);
+
 public:
-    // Create a cluster.
     explicit RaftCluster(int numberOfNodes);
 
-    // Get the number of nodes.
     int getNodeCount() const;
 
-    // Access nodes using their index.
     RaftNode& getNode(int index);
-
     const RaftNode& getNode(int index) const;
 
-    // Change the availability of a node using its index.
     void setNodeAvailability(int nodeIndex, bool available);
 
-    // Run an election.
     bool runElection(int candidateIndex);
 
-    // Advance simulated time and process Raft events.
+    // Submit a PUT or DELETE command to the leader.
+    // Returns true only if the command becomes committed.
+    bool submitCommand(
+        int leaderIndex,
+        LogOperation operation,
+        const std::string& key,
+        const std::string& value = ""
+    );
+
     void advanceTime(std::uint64_t timeUnits = 1);
 
-    // Get current simulated time.
     std::uint64_t getSimulatedTime() const;
 };
 
 #endif
-

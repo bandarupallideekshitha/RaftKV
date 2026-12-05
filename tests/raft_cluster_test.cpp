@@ -6,6 +6,7 @@
 #include "raft/raft_cluster.h"
 
 int main() {
+
     int passed = 0;
     int failed = 0;
 
@@ -253,7 +254,159 @@ int main() {
           failureCluster.getNode(0).getState() ==
           NodeState::FOLLOWER);
 
-    // Print test summary.
+    // Leader-side log replication tests.
+    std::cout << "\n===== Leader Log Replication Tests =====\n\n";
+
+    RaftCluster writeCluster(3);
+
+    bool writeElection = writeCluster.runElection(0);
+
+    check("Elect leader for write test",
+          writeElection);
+
+    // Test 28: Submit a PUT command.
+    bool putResult = writeCluster.submitCommand(
+        0,
+        LogOperation::PUT,
+        "name",
+        "Alice"
+    );
+
+    check("Leader accepts and commits a PUT command",
+          putResult);
+
+    // Test 29: Leader stores its own entry.
+    check("Leader stores the new log entry",
+          writeCluster.getNode(0).getLogEntries().size() == 1 &&
+          writeCluster.getNode(0).getLogEntries()[0].key == "name" &&
+          writeCluster.getNode(0).getLogEntries()[0].value == "Alice");
+
+    // Test 30: First follower receives the entry.
+    check("First follower receives replicated entry",
+          writeCluster.getNode(1).getLogEntries().size() == 1 &&
+          writeCluster.getNode(1).getLogEntries()[0].key == "name");
+
+    // Test 31: Second follower receives the entry.
+    check("Second follower receives replicated entry",
+          writeCluster.getNode(2).getLogEntries().size() == 1 &&
+          writeCluster.getNode(2).getLogEntries()[0].key == "name");
+
+    // Test 32: Majority replication commits the entry.
+    check("Leader commits entry after majority replication",
+          writeCluster.getNode(0).getCommitIndex() == 1);
+
+    // Test 33: Leader informs followers about commitment.
+    check("Followers receive updated commit index",
+          writeCluster.getNode(1).getCommitIndex() == 1 &&
+          writeCluster.getNode(2).getCommitIndex() == 1);
+
+    // Test 34: Submit a DELETE command.
+    bool deleteResult = writeCluster.submitCommand(
+        0,
+        LogOperation::DELETE,
+        "name"
+    );
+
+    check("Leader accepts and commits a DELETE command",
+          deleteResult);
+
+    check("DELETE entry is stored in leader log",
+          writeCluster.getNode(0).getLogEntries().size() == 2 &&
+          writeCluster.getNode(0).getLogEntries()[1].operation ==
+              LogOperation::DELETE);
+
+    check("DELETE entry is replicated to followers",
+          writeCluster.getNode(1).getLogEntries().size() == 2 &&
+          writeCluster.getNode(2).getLogEntries().size() == 2);
+
+    check("Commit index advances after DELETE replication",
+          writeCluster.getNode(0).getCommitIndex() == 2);
+
+    // Test 35: Reject a write submitted to a follower.
+    bool followerWriteResult = writeCluster.submitCommand(
+        1,
+        LogOperation::PUT,
+        "city",
+        "Hyderabad"
+    );
+
+    check("Reject write submitted to a follower",
+          !followerWriteResult);
+
+    // Test 36: Reject an empty key.
+    bool emptyKeyResult = writeCluster.submitCommand(
+        0,
+        LogOperation::PUT,
+        "",
+        "value"
+    );
+
+    check("Reject client command with empty key",
+          !emptyKeyResult);
+
+    // Test 37: Reject an invalid operation.
+    bool invalidOperationResult = writeCluster.submitCommand(
+        0,
+        static_cast<LogOperation>(99),
+        "key",
+        "value"
+    );
+
+    check("Reject client command with invalid operation",
+          !invalidOperationResult);
+
+    // Test 38: Reject a write when the leader is unavailable.
+    RaftCluster unavailableLeaderWriteCluster(3);
+
+    bool unavailableWriteElection =
+        unavailableLeaderWriteCluster.runElection(0);
+
+    unavailableLeaderWriteCluster.setNodeAvailability(0, false);
+
+    bool unavailableWriteResult =
+        unavailableLeaderWriteCluster.submitCommand(
+            0,
+            LogOperation::PUT,
+            "name",
+            "Alice"
+        );
+
+    check("Elect leader before unavailable-leader write test",
+          unavailableWriteElection);
+
+    check("Reject write when leader is unavailable",
+          !unavailableWriteResult);
+
+    // Test 39: A command without a majority remains uncommitted.
+    RaftCluster noMajorityWriteCluster(3);
+
+    bool noMajorityElection =
+        noMajorityWriteCluster.runElection(0);
+
+    noMajorityWriteCluster.setNodeAvailability(1, false);
+    noMajorityWriteCluster.setNodeAvailability(2, false);
+
+    bool noMajorityResult =
+        noMajorityWriteCluster.submitCommand(
+            0,
+            LogOperation::PUT,
+            "course",
+            "C++"
+        );
+
+    check("Elect leader before no-majority write test",
+          noMajorityElection);
+
+    check("Do not report success without a majority",
+          !noMajorityResult);
+
+    check("Keep uncommitted entry in leader log",
+          noMajorityWriteCluster.getNode(0).getLogEntries().size() == 1);
+
+    check("Do not advance commit index without a majority",
+          noMajorityWriteCluster.getNode(0).getCommitIndex() == 0);
+
+    // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
     std::cout << "Failed: " << failed << "\n";

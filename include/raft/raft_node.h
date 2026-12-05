@@ -53,6 +53,14 @@ public:
 
     bool appendLogEntry(const LogEntry& entry);
 
+    // Advance commit index without moving it backwards.
+    // A node cannot commit beyond its last log entry.
+    void advanceCommitIndex(std::uint64_t index) {
+        if (index > commitIndex && index <= lastLogIndex) {
+            commitIndex = index;
+        }
+    }
+
     void becomeFollower(std::uint64_t term);
     void becomeCandidate();
     void becomeLeader();

@@ -1,10 +1,11 @@
 
 
 
-
 #include "raft/raft_cluster.h"
 
+#include <limits>
 #include <stdexcept>
+#include <algorithm>
 
 RaftCluster::RaftCluster(int numberOfNodes)
     : simulatedTime(0) {
@@ -24,10 +25,12 @@ RaftCluster::RaftCluster(int numberOfNodes)
         lastHeartbeatReceivedAt.push_back(0);
         lastHeartbeatSentAt.push_back(0);
 
-        // Give each node a different election timeout.
         electionTimeouts.push_back(
             BASE_ELECTION_TIMEOUT + (i * 2)
         );
+
+        nextIndex.push_back(1);
+        matchIndex.push_back(0);
     }
 }
 
@@ -63,6 +66,24 @@ void RaftCluster::setNodeAvailability(
     );
 }
 
+// Initialize replication tracking after a successful election.
+void RaftCluster::initializeLeaderReplication(int leaderIndex) {
+
+    const RaftNode& leader = nodes[leaderIndex];
+
+    std::uint64_t initialNextIndex =
+        leader.getLastLogIndex() + 1;
+
+    for (int i = 0; i < getNodeCount(); i++) {
+        nextIndex[i] = initialNextIndex;
+        matchIndex[i] = 0;
+    }
+
+    // The leader already has its own log entries.
+    matchIndex[leaderIndex] = leader.getLastLogIndex();
+}
+
+// Run a Raft leader election.
 bool RaftCluster::runElection(int candidateIndex) {
 
     RaftNode& candidate = getNode(candidateIndex);
@@ -74,7 +95,6 @@ bool RaftCluster::runElection(int candidateIndex) {
     candidate.becomeCandidate();
 
     int votesReceived = 1;
-
     int majority = (getNodeCount() / 2) + 1;
 
     // Step 1: Send vote requests.
@@ -127,7 +147,6 @@ bool RaftCluster::runElection(int candidateIndex) {
 
         network.sendVoteResponse(responseMessage);
 
-        // Granting a vote resets this follower's election timer.
         if (response.voteGranted) {
             lastHeartbeatReceivedAt[i] = simulatedTime;
         }
@@ -168,7 +187,8 @@ bool RaftCluster::runElection(int candidateIndex) {
 
         lastHeartbeatSentAt[candidateIndex] = simulatedTime;
 
-        // Reset timers after a successful election.
+        initializeLeaderReplication(candidateIndex);
+
         for (int i = 0; i < getNodeCount(); i++) {
             if (network.isNodeAvailable(nodes[i].getNodeId())) {
                 lastHeartbeatReceivedAt[i] = simulatedTime;
@@ -183,6 +203,359 @@ bool RaftCluster::runElection(int candidateIndex) {
     lastHeartbeatReceivedAt[candidateIndex] = simulatedTime;
 
     return false;
+}
+
+// Replicate the leader's complete log suffix to followers.
+bool RaftCluster::replicateToFollowers(int leaderIndex) {
+
+    RaftNode& leader = nodes[leaderIndex];
+
+    if (leader.getState() != NodeState::LEADER ||
+        !network.isNodeAvailable(leader.getNodeId())) {
+        return false;
+    }
+
+    const std::uint64_t leaderLastIndex =
+        leader.getLastLogIndex();
+
+    const std::vector<LogEntry>& leaderLog =
+        leader.getLogEntries();
+
+    for (int followerIndex = 0;
+         followerIndex < getNodeCount();
+         followerIndex++) {
+
+        if (followerIndex == leaderIndex) {
+            continue;
+        }
+
+        RaftNode& follower = nodes[followerIndex];
+
+        if (!network.isNodeAvailable(follower.getNodeId())) {
+            continue;
+        }
+
+        // Retry with an earlier previous-log index if necessary.
+        while (nextIndex[followerIndex] > 0) {
+
+            if (leader.getState() != NodeState::LEADER) {
+                return false;
+            }
+
+            std::uint64_t followerNextIndex =
+                nextIndex[followerIndex];
+
+            if (followerNextIndex > leaderLastIndex + 1) {
+                followerNextIndex = leaderLastIndex + 1;
+                nextIndex[followerIndex] = followerNextIndex;
+            }
+
+            std::uint64_t previousIndex =
+                followerNextIndex - 1;
+
+            std::uint64_t previousTerm = 0;
+
+            if (previousIndex > 0) {
+                previousTerm =
+                    leaderLog[previousIndex - 1].term;
+            }
+
+            // Copy the entries that this follower still needs.
+            std::vector<LogEntry> entriesToSend;
+
+            for (std::uint64_t index = followerNextIndex;
+                 index <= leaderLastIndex;
+                 index++) {
+
+                entriesToSend.push_back(
+                    leaderLog[index - 1]
+                );
+            }
+
+            AppendEntriesMessage message{
+                leader.getNodeId(),
+                follower.getNodeId(),
+                leader.getCurrentTerm(),
+                previousIndex,
+                previousTerm,
+                entriesToSend,
+                leader.getCommitIndex()
+            };
+
+            if (!network.sendAppendEntries(message)) {
+                break;
+            }
+
+            // Follower processes all pending AppendEntries messages.
+            while (true) {
+
+                AppendEntriesMessage received{};
+
+                if (!network.receiveAppendEntries(
+                        follower.getNodeId(), received)) {
+                    break;
+                }
+
+                AppendEntriesResponseMessage response =
+                    follower.handleAppendEntries(received);
+
+                network.sendAppendEntriesResponse(response);
+
+                if (response.success) {
+                    lastHeartbeatReceivedAt[followerIndex] =
+                        simulatedTime;
+                }
+            }
+
+            // Read the response sent by this follower.
+            bool receivedResponse = false;
+            AppendEntriesResponseMessage followerResponse{};
+
+            AppendEntriesResponseMessage response{};
+
+            while (network.receiveAppendEntriesResponse(
+                       leader.getNodeId(), response)) {
+
+                if (response.from == follower.getNodeId() &&
+                    response.to == leader.getNodeId()) {
+
+                    followerResponse = response;
+                    receivedResponse = true;
+                }
+            }
+
+            if (!receivedResponse) {
+                break;
+            }
+
+            // A higher term means this node must step down.
+            if (followerResponse.term > leader.getCurrentTerm()) {
+                leader.becomeFollower(followerResponse.term);
+                return false;
+            }
+
+            if (leader.getState() != NodeState::LEADER) {
+                return false;
+            }
+
+            if (followerResponse.success) {
+
+                matchIndex[followerIndex] = leaderLastIndex;
+
+                if (leaderLastIndex ==
+                    std::numeric_limits<std::uint64_t>::max()) {
+                    nextIndex[followerIndex] = leaderLastIndex;
+                } else {
+                    nextIndex[followerIndex] = leaderLastIndex + 1;
+                }
+
+                break;
+            }
+
+            // Previous log information did not match.
+            if (nextIndex[followerIndex] == 1) {
+                break;
+            }
+
+            nextIndex[followerIndex]--;
+        }
+    }
+
+    return leader.getState() == NodeState::LEADER;
+}
+
+// Advance the leader's commit index when a majority has replicated
+// an entry from the leader's current term.
+bool RaftCluster::updateLeaderCommitIndex(int leaderIndex) {
+
+    RaftNode& leader = nodes[leaderIndex];
+
+    if (leader.getState() != NodeState::LEADER) {
+        return false;
+    }
+
+    const std::uint64_t lastIndex = leader.getLastLogIndex();
+    const std::vector<LogEntry>& log = leader.getLogEntries();
+
+    const int majority = (getNodeCount() / 2) + 1;
+
+    for (std::uint64_t index = lastIndex;
+         index > leader.getCommitIndex();
+         index--) {
+
+        // Raft's leader commit rule:
+        // directly advance commitment only for a current-term entry.
+        if (log[index - 1].term != leader.getCurrentTerm()) {
+            continue;
+        }
+
+        int replicatedCount = 0;
+
+        for (int i = 0; i < getNodeCount(); i++) {
+
+            if (matchIndex[i] >= index) {
+                replicatedCount++;
+            }
+        }
+
+        if (replicatedCount >= majority) {
+            leader.advanceCommitIndex(index);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Send the updated commit index to followers.
+void RaftCluster::notifyFollowersOfCommit(int leaderIndex) {
+
+    RaftNode& leader = nodes[leaderIndex];
+
+    if (leader.getState() != NodeState::LEADER) {
+        return;
+    }
+
+    const std::vector<LogEntry>& leaderLog =
+        leader.getLogEntries();
+
+    for (int i = 0; i < getNodeCount(); i++) {
+
+        if (i == leaderIndex) {
+            continue;
+        }
+
+        RaftNode& follower = nodes[i];
+
+        if (!network.isNodeAvailable(follower.getNodeId())) {
+            continue;
+        }
+
+        std::uint64_t previousIndex = matchIndex[i];
+
+        if (previousIndex > leader.getLastLogIndex()) {
+            previousIndex = leader.getLastLogIndex();
+        }
+
+        std::uint64_t previousTerm = 0;
+
+        if (previousIndex > 0) {
+            previousTerm = leaderLog[previousIndex - 1].term;
+        }
+
+        AppendEntriesMessage commitMessage{
+            leader.getNodeId(),
+            follower.getNodeId(),
+            leader.getCurrentTerm(),
+            previousIndex,
+            previousTerm,
+            {},
+            leader.getCommitIndex()
+        };
+
+        network.sendAppendEntries(commitMessage);
+    }
+
+    // Followers process commit notifications.
+    for (int i = 0; i < getNodeCount(); i++) {
+
+        if (i == leaderIndex) {
+            continue;
+        }
+
+        RaftNode& follower = nodes[i];
+
+        if (!network.isNodeAvailable(follower.getNodeId())) {
+            continue;
+        }
+
+        AppendEntriesMessage message{};
+
+        while (network.receiveAppendEntries(
+                   follower.getNodeId(), message)) {
+
+            AppendEntriesResponseMessage response =
+                follower.handleAppendEntries(message);
+
+            network.sendAppendEntriesResponse(response);
+        }
+    }
+
+    // Process responses, including higher-term responses.
+    AppendEntriesResponseMessage response{};
+
+    while (network.receiveAppendEntriesResponse(
+               leader.getNodeId(), response)) {
+
+        if (response.term > leader.getCurrentTerm()) {
+            leader.becomeFollower(response.term);
+            lastHeartbeatReceivedAt[leaderIndex] = simulatedTime;
+        }
+    }
+}
+
+// Submit a client command to the leader.
+bool RaftCluster::submitCommand(
+    int leaderIndex,
+    LogOperation operation,
+    const std::string& key,
+    const std::string& value
+) {
+
+    RaftNode& leader = getNode(leaderIndex);
+
+    if (leader.getState() != NodeState::LEADER) {
+        return false;
+    }
+
+    if (!network.isNodeAvailable(leader.getNodeId())) {
+        return false;
+    }
+
+    if (key.empty()) {
+        return false;
+    }
+
+    if (operation != LogOperation::PUT &&
+        operation != LogOperation::DELETE) {
+        return false;
+    }
+
+    if (leader.getLastLogIndex() ==
+        std::numeric_limits<std::uint64_t>::max()) {
+        return false;
+    }
+
+    LogEntry entry{
+        leader.getLastLogIndex() + 1,
+        leader.getCurrentTerm(),
+        operation,
+        key,
+        value
+    };
+
+    if (!leader.appendLogEntry(entry)) {
+        return false;
+    }
+
+    // The leader has its own copy of the entry.
+    matchIndex[leaderIndex] = entry.index;
+    nextIndex[leaderIndex] = entry.index + 1;
+
+    // Replicate the entry to followers.
+    if (!replicateToFollowers(leaderIndex)) {
+        return false;
+    }
+
+    // Attempt to commit after collecting replication responses.
+    bool commitAdvanced =
+        updateLeaderCommitIndex(leaderIndex);
+
+    if (commitAdvanced) {
+        notifyFollowersOfCommit(leaderIndex);
+    }
+
+    return leader.getCommitIndex() >= entry.index;
 }
 
 // Send periodic heartbeats from available leaders.
@@ -211,7 +584,6 @@ void RaftCluster::sendHeartbeats() {
                 continue;
             }
 
-            // An empty entries vector represents a heartbeat.
             AppendEntriesMessage heartbeat{
                 leader.getNodeId(),
                 nodes[j].getNodeId(),
@@ -219,7 +591,7 @@ void RaftCluster::sendHeartbeats() {
                 leader.getLastLogIndex(),
                 leader.getLastLogTerm(),
                 {},
-                0
+                leader.getCommitIndex()
             };
 
             network.sendAppendEntries(heartbeat);
@@ -286,11 +658,9 @@ void RaftCluster::advanceTime(std::uint64_t timeUnits) {
 
         simulatedTime++;
 
-        // Send and process periodic heartbeats.
         sendHeartbeats();
         processHeartbeats();
 
-        // Check whether available followers have timed out.
         for (int i = 0; i < getNodeCount(); i++) {
 
             RaftNode& node = nodes[i];
@@ -307,8 +677,6 @@ void RaftCluster::advanceTime(std::uint64_t timeUnits) {
                 simulatedTime - lastHeartbeatReceivedAt[i];
 
             if (elapsedTime >= electionTimeouts[i]) {
-
-                // Start an election after timeout.
                 runElection(i);
             }
         }
