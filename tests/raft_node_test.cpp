@@ -206,6 +206,165 @@ int main() {
     check("Clear previous vote in higher term",
           outdatedRequestLeader.getVotedFor() == -1);
 
+    // Heartbeat and AppendEntries tests.
+    std::cout << "\n===== Heartbeat Processing Tests =====\n\n";
+
+    // Test 1 and 2: Accept a valid heartbeat.
+    RaftNode heartbeatFollower(17);
+
+    AppendEntriesMessage heartbeat{
+        18,  // Leader ID
+        17,  // Follower ID
+        1,   // Leader term
+        0,   // Previous log index
+        0,   // Previous log term
+        0    // Leader commit index
+    };
+
+    AppendEntriesResponseMessage appendResponse =
+        heartbeatFollower.handleAppendEntries(heartbeat);
+
+    check("Accept valid heartbeat",
+          appendResponse.success);
+
+    check("Return correct heartbeat response fields",
+          appendResponse.from == 17 &&
+          appendResponse.to == 18 &&
+          appendResponse.term == 1 &&
+          appendResponse.success);
+
+    // Test 3 and 4: Reject an outdated heartbeat.
+    RaftNode outdatedHeartbeatNode(19);
+
+    outdatedHeartbeatNode.becomeFollower(3);
+
+    AppendEntriesMessage outdatedHeartbeat{
+        20, 19, 2, 0, 0, 0
+    };
+
+    appendResponse =
+        outdatedHeartbeatNode.handleAppendEntries(outdatedHeartbeat);
+
+    check("Reject heartbeat from outdated term",
+          !appendResponse.success);
+
+    check("Preserve term and state after outdated heartbeat",
+          outdatedHeartbeatNode.getCurrentTerm() == 3 &&
+          outdatedHeartbeatNode.getState() == NodeState::FOLLOWER);
+
+    // Test 5 and 6: Accept a higher-term heartbeat.
+    RaftNode higherTermHeartbeatNode(21);
+
+    higherTermHeartbeatNode.becomeCandidate();
+
+    AppendEntriesMessage higherTermHeartbeat{
+        22, 21, 2, 0, 0, 0
+    };
+
+    appendResponse =
+        higherTermHeartbeatNode.handleAppendEntries(higherTermHeartbeat);
+
+    check("Accept heartbeat from higher term",
+          appendResponse.success);
+
+    check("Update term, become follower, and clear previous vote",
+          higherTermHeartbeatNode.getCurrentTerm() == 2 &&
+          higherTermHeartbeatNode.getState() == NodeState::FOLLOWER &&
+          higherTermHeartbeatNode.getVotedFor() == -1);
+
+    // Test 7: A candidate steps down after a same-term heartbeat.
+    RaftNode candidateHeartbeatNode(23);
+
+    candidateHeartbeatNode.becomeCandidate();
+
+    AppendEntriesMessage sameTermCandidateHeartbeat{
+        24, 23, 1, 0, 0, 0
+    };
+
+    appendResponse =
+        candidateHeartbeatNode.handleAppendEntries(
+            sameTermCandidateHeartbeat
+        );
+
+    check("Candidate steps down after same-term heartbeat",
+          appendResponse.success &&
+          candidateHeartbeatNode.getState() == NodeState::FOLLOWER);
+
+    // Test 8: A leader steps down after a same-term heartbeat.
+    RaftNode existingLeader(25);
+
+    existingLeader.becomeCandidate();
+    existingLeader.becomeLeader();
+
+    AppendEntriesMessage sameTermLeaderHeartbeat{
+        26, 25, 1, 0, 0, 0
+    };
+
+    appendResponse =
+        existingLeader.handleAppendEntries(sameTermLeaderHeartbeat);
+
+    check("Leader steps down after same-term heartbeat",
+          appendResponse.success &&
+          existingLeader.getState() == NodeState::FOLLOWER);
+
+    // Test 9: Reject a heartbeat with a mismatched previous log index.
+    RaftNode indexMismatchNode(27);
+
+    indexMismatchNode.becomeFollower(3);
+    indexMismatchNode.updateLogInfo(5, 3);
+
+    AppendEntriesMessage wrongIndexHeartbeat{
+        28, 27, 3, 4, 3, 0
+    };
+
+    appendResponse =
+        indexMismatchNode.handleAppendEntries(wrongIndexHeartbeat);
+
+    check("Reject heartbeat with mismatched previous log index",
+          !appendResponse.success);
+
+    // Test 10: Reject a heartbeat with a mismatched previous log term.
+    RaftNode termMismatchNode(29);
+
+    termMismatchNode.becomeFollower(3);
+    termMismatchNode.updateLogInfo(5, 3);
+
+    AppendEntriesMessage wrongTermHeartbeat{
+        30, 29, 3, 5, 2, 0
+    };
+
+    appendResponse =
+        termMismatchNode.handleAppendEntries(wrongTermHeartbeat);
+
+    check("Reject heartbeat with mismatched previous log term",
+          !appendResponse.success);
+
+    // Test 11: Reject an invalid sender.
+    RaftNode invalidSenderNode(31);
+
+    AppendEntriesMessage invalidSenderHeartbeat{
+        0, 31, 1, 0, 0, 0
+    };
+
+    appendResponse =
+        invalidSenderNode.handleAppendEntries(invalidSenderHeartbeat);
+
+    check("Reject heartbeat from invalid sender ID",
+          !appendResponse.success);
+
+    // Test 12: Reject a message sent by the node to itself.
+    RaftNode selfMessageNode(32);
+
+    AppendEntriesMessage selfHeartbeat{
+        32, 32, 1, 0, 0, 0
+    };
+
+    appendResponse =
+        selfMessageNode.handleAppendEntries(selfHeartbeat);
+
+    check("Reject heartbeat from the same node",
+          !appendResponse.success);
+
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';

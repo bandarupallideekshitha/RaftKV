@@ -25,4 +25,28 @@ struct RequestVoteResponseMessage {
     bool voteGranted;
 };
 
+// Message sent by a leader to its followers.
+// An empty AppendEntries message acts as a heartbeat.
+struct AppendEntriesMessage {
+    int from;
+    int to;
+
+    std::uint64_t term;
+
+    std::uint64_t prevLogIndex;
+    std::uint64_t prevLogTerm;
+
+    std::uint64_t leaderCommit;
+};
+
+// Response sent by a follower after processing AppendEntries.
+struct AppendEntriesResponseMessage {
+    int from;
+    int to;
+
+    std::uint64_t term;
+
+    bool success;
+};
+
 #endif

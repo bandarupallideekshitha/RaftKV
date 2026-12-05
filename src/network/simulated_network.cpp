@@ -15,6 +15,9 @@ void SimulatedNetwork::registerNode(int nodeId) {
 
     voteRequests[nodeId] = {};
     voteResponses[nodeId] = {};
+
+    appendEntriesRequests[nodeId] = {};
+    appendEntriesResponses[nodeId] = {};
 }
 
 // Change node availability.
@@ -101,6 +104,76 @@ bool SimulatedNetwork::receiveVoteResponse(
     }
 
     auto& messages = voteResponses[nodeId];
+
+    if (messages.empty()) {
+        return false;
+    }
+
+    message = messages.front();
+    messages.pop();
+
+    return true;
+}
+
+// Send an AppendEntries message or heartbeat.
+bool SimulatedNetwork::sendAppendEntries(
+    const AppendEntriesMessage& message
+) {
+    if (!isNodeAvailable(message.from) ||
+        !isNodeAvailable(message.to)) {
+        return false;
+    }
+
+    appendEntriesRequests[message.to].push(message);
+
+    return true;
+}
+
+// Receive the next AppendEntries message.
+bool SimulatedNetwork::receiveAppendEntries(
+    int nodeId,
+    AppendEntriesMessage& message
+) {
+    if (!isNodeAvailable(nodeId)) {
+        return false;
+    }
+
+    auto& messages = appendEntriesRequests[nodeId];
+
+    if (messages.empty()) {
+        return false;
+    }
+
+    message = messages.front();
+    messages.pop();
+
+    return true;
+}
+
+// Send an AppendEntries response.
+bool SimulatedNetwork::sendAppendEntriesResponse(
+    const AppendEntriesResponseMessage& message
+) {
+    if (!isNodeAvailable(message.from) ||
+        !isNodeAvailable(message.to)) {
+        return false;
+    }
+
+    appendEntriesResponses[message.to].push(message);
+
+    return true;
+}
+
+// Receive the next AppendEntries response.
+bool SimulatedNetwork::receiveAppendEntriesResponse(
+    int nodeId,
+    AppendEntriesResponseMessage& message
+) {
+    if (!isNodeAvailable(nodeId)) {
+        return false;
+    }
+
+    auto& messages = appendEntriesResponses[nodeId];
 
     if (messages.empty()) {
         return false;

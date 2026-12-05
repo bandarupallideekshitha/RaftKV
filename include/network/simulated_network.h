@@ -4,7 +4,6 @@
 
 #include <unordered_map>
 #include <queue>
-#include <vector>
 #include <stdexcept>
 
 #include "network/raft_message.h"
@@ -15,6 +14,12 @@ private:
     std::unordered_map<int, std::queue<RequestVoteMessage>> voteRequests;
 
     std::unordered_map<int, std::queue<RequestVoteResponseMessage>> voteResponses;
+
+    // AppendEntries messages, including heartbeats.
+    std::unordered_map<int, std::queue<AppendEntriesMessage>> appendEntriesRequests;
+
+    // Responses to AppendEntries messages.
+    std::unordered_map<int, std::queue<AppendEntriesResponseMessage>> appendEntriesResponses;
 
     // Nodes that are currently available.
     std::unordered_map<int, bool> nodeAvailability;
@@ -45,6 +50,28 @@ public:
     bool receiveVoteResponse(
         int nodeId,
         RequestVoteResponseMessage& message
+    );
+
+    // Send an AppendEntries message or heartbeat.
+    bool sendAppendEntries(
+        const AppendEntriesMessage& message
+    );
+
+    // Receive the next AppendEntries message.
+    bool receiveAppendEntries(
+        int nodeId,
+        AppendEntriesMessage& message
+    );
+
+    // Send an AppendEntries response.
+    bool sendAppendEntriesResponse(
+        const AppendEntriesResponseMessage& message
+    );
+
+    // Receive the next AppendEntries response.
+    bool receiveAppendEntriesResponse(
+        int nodeId,
+        AppendEntriesResponseMessage& message
     );
 };
 

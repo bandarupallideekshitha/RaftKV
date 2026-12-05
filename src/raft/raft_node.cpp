@@ -128,3 +128,36 @@ VoteResponse RaftNode::requestVote(
 
     return {currentTerm, false};
 }
+
+// Process an AppendEntries message or heartbeat.
+AppendEntriesResponseMessage RaftNode::handleAppendEntries(
+    const AppendEntriesMessage& message
+) {
+    // Reject invalid node IDs.
+    if (message.from <= 0 || message.from == nodeId) {
+        return {nodeId, message.from, currentTerm, false};
+    }
+
+    // Reject messages from an outdated leader.
+    if (message.term < currentTerm) {
+        return {nodeId, message.from, currentTerm, false};
+    }
+
+    // Update term when a newer leader appears.
+    if (message.term > currentTerm) {
+        becomeFollower(message.term);
+    } else {
+        // A same-term leader makes a candidate or
+        // existing leader step down.
+        state = NodeState::FOLLOWER;
+    }
+
+    // Check whether the previous log entry matches.
+    if (message.prevLogIndex != lastLogIndex ||
+        message.prevLogTerm != lastLogTerm) {
+        return {nodeId, message.from, currentTerm, false};
+    }
+
+    // Accept the heartbeat or AppendEntries request.
+    return {nodeId, message.from, currentTerm, true};
+}

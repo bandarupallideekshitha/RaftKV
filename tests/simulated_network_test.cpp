@@ -1,4 +1,5 @@
 
+
 #include <iostream>
 #include <stdexcept>
 
@@ -114,6 +115,77 @@ int main() {
 
     check("Reject duplicate node registration",
           duplicateNodeRejected);
+
+    // Heartbeat transport tests.
+    std::cout << "\n===== Heartbeat Transport Tests =====\n\n";
+
+    // Leader node 1 sends a heartbeat to follower node 2.
+    AppendEntriesMessage heartbeat{
+        1,      // Leader ID
+        2,      // Follower ID
+        2,      // Current term
+        0,      // Previous log index
+        0,      // Previous log term
+        0       // Leader commit index
+    };
+
+    check("Send heartbeat from leader to follower",
+          network.sendAppendEntries(heartbeat));
+
+    AppendEntriesMessage receivedHeartbeat{};
+
+    check("Follower receives heartbeat",
+          network.receiveAppendEntries(2, receivedHeartbeat));
+
+    check("Verify received heartbeat fields",
+          receivedHeartbeat.from == 1 &&
+          receivedHeartbeat.to == 2 &&
+          receivedHeartbeat.term == 2 &&
+          receivedHeartbeat.prevLogIndex == 0 &&
+          receivedHeartbeat.prevLogTerm == 0 &&
+          receivedHeartbeat.leaderCommit == 0);
+
+    // Follower sends an acknowledgement.
+    AppendEntriesResponseMessage heartbeatResponse{
+        2,
+        1,
+        2,
+        true
+    };
+
+    check("Follower sends heartbeat acknowledgement",
+          network.sendAppendEntriesResponse(heartbeatResponse));
+
+    AppendEntriesResponseMessage receivedHeartbeatResponse{};
+
+    check("Leader receives heartbeat acknowledgement",
+          network.receiveAppendEntriesResponse(
+              1,
+              receivedHeartbeatResponse
+          ));
+
+    check("Verify heartbeat acknowledgement",
+          receivedHeartbeatResponse.from == 2 &&
+          receivedHeartbeatResponse.to == 1 &&
+          receivedHeartbeatResponse.term == 2 &&
+          receivedHeartbeatResponse.success);
+
+    // Test empty heartbeat queue.
+    check("Reject receiving from empty heartbeat queue",
+          !network.receiveAppendEntries(2, receivedHeartbeat));
+
+    // Test unavailable follower.
+    network.setNodeAvailability(2, false);
+
+    check("Reject heartbeat to unavailable follower",
+          !network.sendAppendEntries(heartbeat));
+
+    // Test unavailable leader.
+    network.setNodeAvailability(2, true);
+    network.setNodeAvailability(1, false);
+
+    check("Reject heartbeat from unavailable leader",
+          !network.sendAppendEntries(heartbeat));
 
     // Test summary.
     std::cout << "\n===== Test Summary =====\n";

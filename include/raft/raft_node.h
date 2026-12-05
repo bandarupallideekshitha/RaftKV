@@ -5,6 +5,8 @@
 
 #include <cstdint>
 
+#include "network/raft_message.h"
+
 // Possible states of a Raft node.
 enum class NodeState {
     FOLLOWER,
@@ -69,6 +71,11 @@ public:
         std::uint64_t term,
         std::uint64_t candidateLastLogIndex,
         std::uint64_t candidateLastLogTerm
+    );
+
+    // Process an AppendEntries message or heartbeat.
+    AppendEntriesResponseMessage handleAppendEntries(
+        const AppendEntriesMessage& message
     );
 };
 
