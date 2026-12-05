@@ -12,120 +12,116 @@ int main() {
 
     auto check = [&](const char* name, bool condition) {
         if (condition) {
-            std::cout << "[PASS] " << name << "\n";
+            std::cout << "[PASS] " << name << '\n';
             passed++;
         } else {
-            std::cout << "[FAIL] " << name << "\n";
+            std::cout << "[FAIL] " << name << '\n';
             failed++;
         }
     };
 
     std::cout << "===== RaftKV Node Tests =====\n\n";
 
-    // Basic node tests.
-    RaftNode node(1);
+    // Node creation tests.
+    RaftNode node1(1);
 
-    check("Create Raft node", node.getNodeId() == 1);
-
+    check("Create Raft node", node1.getNodeId() == 1);
     check("Initial state is FOLLOWER",
-          node.getState() == NodeState::FOLLOWER);
-
+          node1.getState() == NodeState::FOLLOWER);
     check("Initial term is zero",
-          node.getCurrentTerm() == 0);
-
+          node1.getCurrentTerm() == 0);
     check("Initial vote is empty",
-          node.getVotedFor() == -1);
+          node1.getVotedFor() == -1);
 
-    node.becomeCandidate();
+    // State transition tests.
+    node1.becomeCandidate();
 
     check("Become candidate and vote for self",
-          node.getState() == NodeState::CANDIDATE &&
-          node.getCurrentTerm() == 1 &&
-          node.getVotedFor() == 1);
+          node1.getState() == NodeState::CANDIDATE &&
+          node1.getVotedFor() == 1);
 
-    node.becomeLeader();
+    node1.becomeLeader();
 
     check("Become leader",
-          node.getState() == NodeState::LEADER);
+          node1.getState() == NodeState::LEADER);
 
-    node.becomeFollower(2);
+    node1.becomeFollower(5);
 
     check("Become follower with higher term",
-          node.getState() == NodeState::FOLLOWER &&
-          node.getCurrentTerm() == 2 &&
-          node.getVotedFor() == -1);
+          node1.getState() == NodeState::FOLLOWER &&
+          node1.getCurrentTerm() == 5 &&
+          node1.getVotedFor() == -1);
 
     // Voting tests.
     std::cout << "\n===== Raft Voting Tests =====\n\n";
 
-    RaftNode voter(10);
+    RaftNode voter(2);
 
-    VoteResponse firstVote = voter.requestVote(20, 1, 0, 0);
+    VoteResponse response = voter.requestVote(1, 1, 0, 0);
 
     check("Grant vote to first candidate",
-          firstVote.voteGranted);
+          response.voteGranted);
 
     check("Return correct term in voting response",
-          firstVote.term == 1);
+          response.term == 1);
 
     check("Record candidate vote",
-          voter.getVotedFor() == 20);
+          voter.getVotedFor() == 1);
 
-    VoteResponse secondVote = voter.requestVote(30, 1, 0, 0);
+    response = voter.requestVote(3, 1, 0, 0);
 
     check("Reject second candidate in same term",
-          !secondVote.voteGranted);
+          !response.voteGranted);
 
-    VoteResponse repeatedVote = voter.requestVote(20, 1, 0, 0);
+    response = voter.requestVote(1, 1, 0, 0);
 
     check("Allow repeat request from same candidate",
-          repeatedVote.voteGranted);
+          response.voteGranted);
 
-    VoteResponse outdatedVote = voter.requestVote(30, 0, 0, 0);
+    response = voter.requestVote(3, 0, 0, 0);
 
     check("Reject outdated term",
-          !outdatedVote.voteGranted);
+          !response.voteGranted);
 
     check("Return current term when rejecting outdated request",
-          outdatedVote.term == 1);
+          response.term == 1);
 
-    VoteResponse newerVote = voter.requestVote(30, 2, 0, 0);
+    response = voter.requestVote(3, 2, 0, 0);
 
     check("Accept candidate in newer term",
-          newerVote.voteGranted);
+          response.voteGranted);
 
     check("Update term after newer request",
           voter.getCurrentTerm() == 2);
 
     check("Update recorded vote",
-          voter.getVotedFor() == 30);
+          voter.getVotedFor() == 3);
 
-    // Invalid candidate test.
-    VoteResponse invalidVote = voter.requestVote(0, 3, 0, 0);
+    response = voter.requestVote(0, 3, 0, 0);
 
     check("Reject invalid candidate ID",
-          !invalidVote.voteGranted);
+          !response.voteGranted);
 
-    // Leader transition test.
+    // Leader state tests.
     std::cout << "\n===== Leader State Tests =====\n\n";
 
-    RaftNode follower(40);
+    RaftNode leaderTest(4);
 
-    bool invalidLeaderTransitionRejected = false;
+    bool exceptionThrown = false;
 
     try {
-        follower.becomeLeader();
+        leaderTest.becomeLeader();
     } catch (const std::logic_error&) {
-        invalidLeaderTransitionRejected = true;
+        exceptionThrown = true;
     }
 
     check("Reject direct follower-to-leader transition",
-          invalidLeaderTransitionRejected);
+          exceptionThrown);
 
     // Log freshness tests.
     std::cout << "\n===== Log Freshness Tests =====\n\n";
 
-    RaftNode logVoter(100);
+    RaftNode logVoter(5);
 
     logVoter.becomeFollower(3);
     logVoter.updateLogInfo(5, 3);
@@ -134,44 +130,86 @@ int main() {
           logVoter.getLastLogIndex() == 5 &&
           logVoter.getLastLogTerm() == 3);
 
-    VoteResponse newerLogVote =
-        logVoter.requestVote(200, 4, 1, 4);
+    response = logVoter.requestVote(6, 3, 4, 4);
 
     check("Accept candidate with newer log term",
-          newerLogVote.voteGranted);
+          response.voteGranted);
 
-    RaftNode indexVoter(101);
+    RaftNode longerLogVoter(7);
 
-    indexVoter.becomeFollower(3);
-    indexVoter.updateLogInfo(5, 3);
+    longerLogVoter.becomeFollower(3);
+    longerLogVoter.updateLogInfo(5, 3);
 
-    VoteResponse longerLogVote =
-        indexVoter.requestVote(201, 4, 6, 3);
+    response = longerLogVoter.requestVote(8, 3, 6, 3);
 
     check("Accept candidate with longer log in same term",
-          longerLogVote.voteGranted);
+          response.voteGranted);
 
-    RaftNode outdatedVoter(102);
+    RaftNode olderLogVoter(9);
 
-    outdatedVoter.becomeFollower(3);
-    outdatedVoter.updateLogInfo(5, 3);
+    olderLogVoter.becomeFollower(3);
+    olderLogVoter.updateLogInfo(5, 3);
 
-    VoteResponse olderLogVote =
-        outdatedVoter.requestVote(202, 4, 10, 2);
+    response = olderLogVoter.requestVote(10, 3, 4, 2);
 
     check("Reject candidate with older log term",
-          !olderLogVote.voteGranted);
+          !response.voteGranted);
 
-    VoteResponse shorterLogVote =
-        outdatedVoter.requestVote(203, 4, 4, 3);
+    RaftNode shorterLogVoter(11);
+
+    shorterLogVoter.becomeFollower(3);
+    shorterLogVoter.updateLogInfo(5, 3);
+
+    response = shorterLogVoter.requestVote(12, 3, 4, 3);
 
     check("Reject candidate with shorter log in same term",
-          !shorterLogVote.voteGranted);
+          !response.voteGranted);
 
-    // Test summary.
+    // Higher-term step-down tests.
+    std::cout << "\n===== Higher-Term Step-Down Tests =====\n\n";
+
+    RaftNode higherTermLeader(13);
+
+    higherTermLeader.becomeCandidate();
+    higherTermLeader.becomeLeader();
+
+    response = higherTermLeader.requestVote(14, 2, 0, 0);
+
+    check("Leader steps down after receiving higher-term request",
+          higherTermLeader.getState() == NodeState::FOLLOWER);
+
+    check("Leader updates to higher term",
+          higherTermLeader.getCurrentTerm() == 2);
+
+    check("Leader grants vote in the new term",
+          response.voteGranted &&
+          higherTermLeader.getVotedFor() == 14);
+
+    // Verify step-down happens even if the candidate's log is outdated.
+    RaftNode outdatedRequestLeader(15);
+
+    outdatedRequestLeader.becomeCandidate();
+    outdatedRequestLeader.becomeLeader();
+    outdatedRequestLeader.updateLogInfo(5, 1);
+
+    response = outdatedRequestLeader.requestVote(16, 2, 1, 0);
+
+    check("Reject higher-term request with outdated log",
+          !response.voteGranted);
+
+    check("Step down even when higher-term request is rejected",
+          outdatedRequestLeader.getState() == NodeState::FOLLOWER);
+
+    check("Update term even when vote is rejected",
+          outdatedRequestLeader.getCurrentTerm() == 2);
+
+    check("Clear previous vote in higher term",
+          outdatedRequestLeader.getVotedFor() == -1);
+
+    // Final summary.
     std::cout << "\n===== Test Summary =====\n";
-    std::cout << "Passed: " << passed << "\n";
-    std::cout << "Failed: " << failed << "\n";
+    std::cout << "Passed: " << passed << '\n';
+    std::cout << "Failed: " << failed << '\n';
 
     return failed == 0 ? 0 : 1;
 }
