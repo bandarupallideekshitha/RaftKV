@@ -3,8 +3,19 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #include "raft/raft_node.h"
+
+// Verify that the log getter returns a read-only reference.
+static_assert(
+    std::is_same_v<
+        decltype(std::declval<const RaftNode&>().getLogEntries()),
+        const std::vector<LogEntry>&
+    >,
+    "Log getter must return a read-only reference."
+);
 
 int main() {
     int passed = 0;
@@ -32,6 +43,12 @@ int main() {
           node1.getCurrentTerm() == 0);
     check("Initial vote is empty",
           node1.getVotedFor() == -1);
+
+    // Log storage tests.
+    std::cout << "\n===== Raft Log Storage Tests =====\n\n";
+
+    check("New Raft node starts with empty log",
+          node1.getLogEntries().empty());
 
     // State transition tests.
     node1.becomeCandidate();

@@ -12,7 +12,8 @@ RaftNode::RaftNode(int id)
       currentTerm(0),
       votedFor(-1),
       lastLogIndex(0),
-      lastLogTerm(0) {
+      lastLogTerm(0),
+      logEntries() {
 
     if (id <= 0) {
         throw std::invalid_argument("Node ID must be positive.");
@@ -41,6 +42,11 @@ std::uint64_t RaftNode::getLastLogIndex() const {
 
 std::uint64_t RaftNode::getLastLogTerm() const {
     return lastLogTerm;
+}
+
+// Return all stored log entries.
+const std::vector<LogEntry>& RaftNode::getLogEntries() const {
+    return logEntries;
 }
 
 void RaftNode::becomeFollower(std::uint64_t term) {

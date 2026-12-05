@@ -4,7 +4,9 @@
 #define RAFT_NODE_H
 
 #include <cstdint>
+#include <vector>
 
+#include "raft/log_entry.h"
 #include "network/raft_message.h"
 
 // Possible states of a Raft node.
@@ -35,6 +37,9 @@ private:
 
     std::uint64_t lastLogTerm;
 
+    // Stores the actual Raft log entries.
+    std::vector<LogEntry> logEntries;
+
 public:
     // Constructor.
     explicit RaftNode(int id);
@@ -51,6 +56,9 @@ public:
     std::uint64_t getLastLogIndex() const;
 
     std::uint64_t getLastLogTerm() const;
+
+    // Get all stored log entries.
+    const std::vector<LogEntry>& getLogEntries() const;
 
     // Change node state.
     void becomeFollower(std::uint64_t term);
