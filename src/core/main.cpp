@@ -8,20 +8,24 @@ int main() {
     KeyValueStore database;
     std::string value;
 
-    if (database.loadFromFile("empty_database.txt")) {
-        std::cout << "Database file opened successfully.\n";
+    // Insert existing data.
+    database.put("name", "RaftKV");
+    database.put("language", "C++");
 
-        if (database.get("college", value)) {
-            std::cout << "College: " << value << "\n";
-        }
+    std::cout << "Original data inserted.\n";
 
-        if (database.get("message", value)) {
-            std::cout << "Message: " << value << "\n";
-        } else {
-            std::cout << "Message record not found.\n";
-        }
-    } else {
-        std::cout << "Database loading failed.\n";
+    // Try loading a corrupted database file.
+    if (!database.loadFromFile("empty_database.txt")) {
+        std::cout << "Database loading failed safely.\n";
+    }
+
+    // Check whether original data still exists.
+    if (database.get("name", value)) {
+        std::cout << "Name: " << value << "\n";
+    }
+
+    if (database.get("language", value)) {
+        std::cout << "Language: " << value << "\n";
     }
 
     return 0;

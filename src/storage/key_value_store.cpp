@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <unordered_map>
 
 void KeyValueStore::put(const std::string& key, const std::string& value) {
@@ -76,6 +77,18 @@ bool KeyValueStore::loadFromFile(const std::string& filename) {
             return false;
         }
 
+        // Reject empty keys.
+        if (key.empty()) {
+            std::cout << "Empty key detected!\n";
+            return false;
+        }
+
+        // Reject duplicate keys.
+        if (loadedData.find(key) != loadedData.end()) {
+            std::cout << "Duplicate key detected: " << key << "\n";
+            return false;
+        }
+
         loadedData[key] = value;
     }
 
@@ -83,6 +96,7 @@ bool KeyValueStore::loadFromFile(const std::string& filename) {
         return false;
     }
 
+    // Replace existing data only after successful loading.
     data.swap(loadedData);
 
     return true;
