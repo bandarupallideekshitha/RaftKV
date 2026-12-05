@@ -153,9 +153,34 @@ int main() {
         failed++;
     }
 
+    // Test 12: Save new data over an existing database file.
+    const std::string updateFile = "update_test_data.txt";
+
+    KeyValueStore updateDatabase;
+    KeyValueStore verifyDatabase;
+
+    bool firstSave = updateDatabase.put("version", "old") &&
+                     updateDatabase.saveToFile(updateFile);
+
+    bool secondSave = updateDatabase.put("version", "new") &&
+                      updateDatabase.saveToFile(updateFile);
+
+    bool updatedValueCorrect = verifyDatabase.loadFromFile(updateFile) &&
+                               verifyDatabase.get("version", value) &&
+                               value == "new";
+
+    if (firstSave && secondSave && updatedValueCorrect) {
+        std::cout << "[PASS] Save new data over existing database\n";
+        passed++;
+    } else {
+        std::cout << "[FAIL] Save new data over existing database\n";
+        failed++;
+    }
+
     // Remove temporary test files.
     std::remove(validFile.c_str());
     std::remove(corruptFile.c_str());
+    std::remove(updateFile.c_str());
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
