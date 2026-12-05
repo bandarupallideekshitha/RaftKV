@@ -40,6 +40,9 @@ public:
     void becomeCandidate();
 
     void becomeLeader();
+
+    // Raft voting
+    bool requestVote(int candidateId, std::uint64_t term);
 };
 
 #endif

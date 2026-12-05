@@ -1,4 +1,5 @@
 
+
 #include "raft/raft_node.h"
 
 RaftNode::RaftNode(int id)
@@ -41,4 +42,29 @@ void RaftNode::becomeCandidate() {
 
 void RaftNode::becomeLeader() {
     state = NodeState::LEADER;
+}
+
+// Handle an incoming vote request.
+bool RaftNode::requestVote(int candidateId, std::uint64_t term) {
+
+    // Rule 1: Reject outdated terms.
+    if (term < currentTerm) {
+        return false;
+    }
+
+    // Rule 2: A newer term makes this node a follower.
+    if (term > currentTerm) {
+        becomeFollower(term);
+    }
+
+    // Rule 3: Grant a vote if we have not voted
+    // or have already voted for this candidate.
+    if (votedFor == -1 || votedFor == candidateId) {
+        votedFor = candidateId;
+        state = NodeState::FOLLOWER;
+        return true;
+    }
+
+    // Rule 4: Reject a second candidate in the same term.
+    return false;
 }

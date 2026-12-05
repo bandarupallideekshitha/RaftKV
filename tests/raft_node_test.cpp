@@ -1,4 +1,5 @@
 
+
 #include <iostream>
 
 #include "raft/raft_node.h"
@@ -7,82 +8,73 @@ int main() {
     int passed = 0;
     int failed = 0;
 
+    auto check = [&](const char* name, bool condition) {
+        if (condition) {
+            std::cout << "[PASS] " << name << "\n";
+            passed++;
+        } else {
+            std::cout << "[FAIL] " << name << "\n";
+            failed++;
+        }
+    };
+
     std::cout << "===== RaftKV Node Tests =====\n\n";
 
-    // Test 1: Create a Raft node.
+    // Basic node tests
     RaftNode node(1);
 
-    if (node.getNodeId() == 1) {
-        std::cout << "[PASS] Create Raft node\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Create Raft node\n";
-        failed++;
-    }
+    check("Create Raft node", node.getNodeId() == 1);
+    check("Initial state is FOLLOWER",
+          node.getState() == NodeState::FOLLOWER);
+    check("Initial term is zero", node.getCurrentTerm() == 0);
+    check("Initial vote is empty", node.getVotedFor() == -1);
 
-    // Test 2: Initial state should be FOLLOWER.
-    if (node.getState() == NodeState::FOLLOWER) {
-        std::cout << "[PASS] Initial state is FOLLOWER\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Initial state is FOLLOWER\n";
-        failed++;
-    }
-
-    // Test 3: Initial term should be zero.
-    if (node.getCurrentTerm() == 0) {
-        std::cout << "[PASS] Initial term is zero\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Initial term is zero\n";
-        failed++;
-    }
-
-    // Test 4: Node should initially have no vote.
-    if (node.getVotedFor() == -1) {
-        std::cout << "[PASS] Initial vote is empty\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Initial vote is empty\n";
-        failed++;
-    }
-
-    // Test 5: Become a candidate.
     node.becomeCandidate();
 
-    if (node.getState() == NodeState::CANDIDATE &&
-        node.getCurrentTerm() == 1 &&
-        node.getVotedFor() == 1) {
-        std::cout << "[PASS] Become candidate and vote for self\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Become candidate and vote for self\n";
-        failed++;
-    }
+    check("Become candidate and vote for self",
+          node.getState() == NodeState::CANDIDATE &&
+          node.getCurrentTerm() == 1 &&
+          node.getVotedFor() == 1);
 
-    // Test 6: Become a leader.
     node.becomeLeader();
 
-    if (node.getState() == NodeState::LEADER) {
-        std::cout << "[PASS] Become leader\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Become leader\n";
-        failed++;
-    }
+    check("Become leader", node.getState() == NodeState::LEADER);
 
-    // Test 7: Become a follower with a higher term.
     node.becomeFollower(2);
 
-    if (node.getState() == NodeState::FOLLOWER &&
-        node.getCurrentTerm() == 2 &&
-        node.getVotedFor() == -1) {
-        std::cout << "[PASS] Become follower with higher term\n";
-        passed++;
-    } else {
-        std::cout << "[FAIL] Become follower with higher term\n";
-        failed++;
-    }
+    check("Become follower with higher term",
+          node.getState() == NodeState::FOLLOWER &&
+          node.getCurrentTerm() == 2 &&
+          node.getVotedFor() == -1);
+
+    // Voting tests
+    std::cout << "\n===== Raft Voting Tests =====\n\n";
+
+    RaftNode voter(10);
+
+    check("Grant vote to first candidate",
+          voter.requestVote(20, 1));
+
+    check("Record candidate vote",
+          voter.getVotedFor() == 20);
+
+    check("Reject second candidate in same term",
+          !voter.requestVote(30, 1));
+
+    check("Allow repeat request from same candidate",
+          voter.requestVote(20, 1));
+
+    check("Reject outdated term",
+          !voter.requestVote(30, 0));
+
+    check("Accept candidate in newer term",
+          voter.requestVote(30, 2));
+
+    check("Update term after newer request",
+          voter.getCurrentTerm() == 2);
+
+    check("Update recorded vote",
+          voter.getVotedFor() == 30);
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
