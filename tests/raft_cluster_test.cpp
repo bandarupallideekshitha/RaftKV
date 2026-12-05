@@ -1,4 +1,4 @@
-
+﻿
 
 #include <iostream>
 #include <stdexcept>
@@ -300,6 +300,22 @@ int main() {
           writeCluster.getNode(1).getCommitIndex() == 1 &&
           writeCluster.getNode(2).getCommitIndex() == 1);
 
+    // Verify that all three nodes apply the committed PUT.
+    std::string valueOnNode1;
+    std::string valueOnNode2;
+    std::string valueOnNode3;
+
+    check("Leader applies committed PUT to its state machine",
+          writeCluster.getNode(0).getValue("name", valueOnNode1) &&
+          valueOnNode1 == "Alice");
+
+    check("First follower applies committed PUT",
+          writeCluster.getNode(1).getValue("name", valueOnNode2) &&
+          valueOnNode2 == "Alice");
+
+    check("Second follower applies committed PUT",
+          writeCluster.getNode(2).getValue("name", valueOnNode3) &&
+          valueOnNode3 == "Alice");
     // Test 34: Submit a DELETE command.
     bool deleteResult = writeCluster.submitCommand(
         0,
@@ -322,6 +338,15 @@ int main() {
     check("Commit index advances after DELETE replication",
           writeCluster.getNode(0).getCommitIndex() == 2);
 
+    // Verify that all three nodes apply the committed DELETE.
+    check("Leader applies committed DELETE",
+          !writeCluster.getNode(0).getValue("name", valueOnNode1));
+
+    check("First follower applies committed DELETE",
+          !writeCluster.getNode(1).getValue("name", valueOnNode2));
+
+    check("Second follower applies committed DELETE",
+          !writeCluster.getNode(2).getValue("name", valueOnNode3));
     // Test 35: Reject a write submitted to a follower.
     bool followerWriteResult = writeCluster.submitCommand(
         1,
@@ -406,6 +431,20 @@ int main() {
     check("Do not advance commit index without a majority",
           noMajorityWriteCluster.getNode(0).getCommitIndex() == 0);
 
+    // Verify that uncommitted entries are not applied.
+    std::string uncommittedValue;
+
+    check("Uncommitted PUT is not applied to leader database",
+          !noMajorityWriteCluster.getNode(0).getValue(
+              "course", uncommittedValue));
+
+    check("Uncommitted PUT is not applied to first follower",
+          !noMajorityWriteCluster.getNode(1).getValue(
+              "course", uncommittedValue));
+
+    check("Uncommitted PUT is not applied to second follower",
+          !noMajorityWriteCluster.getNode(2).getValue(
+              "course", uncommittedValue));
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";
@@ -413,3 +452,4 @@ int main() {
 
     return failed == 0 ? 0 : 1;
 }
+

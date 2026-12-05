@@ -4,10 +4,12 @@
 #define RAFT_NODE_H
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "raft/log_entry.h"
 #include "network/raft_message.h"
+#include "storage/key_value_store.h"
 
 enum class NodeState {
     FOLLOWER,
@@ -27,15 +29,19 @@ private:
     std::uint64_t currentTerm;
     int votedFor;
 
-    // Latest log entry information.
     std::uint64_t lastLogIndex;
     std::uint64_t lastLogTerm;
 
-    // Highest log index known to be committed.
     std::uint64_t commitIndex;
+    std::uint64_t lastApplied;
 
-    // Actual Raft log entries.
     std::vector<LogEntry> logEntries;
+
+    // Each node maintains its own state machine.
+    KeyValueStore stateMachine;
+
+    // Apply entries that are committed but not yet applied.
+    void applyCommittedEntries();
 
 public:
     explicit RaftNode(int id);
@@ -48,18 +54,20 @@ public:
     std::uint64_t getLastLogIndex() const;
     std::uint64_t getLastLogTerm() const;
     std::uint64_t getCommitIndex() const;
+    std::uint64_t getLastApplied() const;
 
     const std::vector<LogEntry>& getLogEntries() const;
 
+    // Read a value from this node's state machine.
+    bool getValue(
+        const std::string& key,
+        std::string& value
+    );
+
     bool appendLogEntry(const LogEntry& entry);
 
-    // Advance commit index without moving it backwards.
-    // A node cannot commit beyond its last log entry.
-    void advanceCommitIndex(std::uint64_t index) {
-        if (index > commitIndex && index <= lastLogIndex) {
-            commitIndex = index;
-        }
-    }
+    // Advance commit index and apply newly committed entries.
+    void advanceCommitIndex(std::uint64_t index);
 
     void becomeFollower(std::uint64_t term);
     void becomeCandidate();

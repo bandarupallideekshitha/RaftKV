@@ -12,7 +12,9 @@ RaftNode::RaftNode(int id)
       lastLogIndex(0),
       lastLogTerm(0),
       commitIndex(0),
-      logEntries() {
+      lastApplied(0),
+      logEntries(),
+      stateMachine() {
 
     if (id <= 0) {
         throw std::invalid_argument("Node ID must be positive.");
@@ -47,14 +49,64 @@ std::uint64_t RaftNode::getCommitIndex() const {
     return commitIndex;
 }
 
+std::uint64_t RaftNode::getLastApplied() const {
+    return lastApplied;
+}
+
 const std::vector<LogEntry>& RaftNode::getLogEntries() const {
     return logEntries;
+}
+
+bool RaftNode::getValue(
+    const std::string& key,
+    std::string& value
+) {
+    return stateMachine.get(key, value);
+}
+
+// Apply committed log entries in their original order.
+void RaftNode::applyCommittedEntries() {
+
+    while (lastApplied < commitIndex &&
+           lastApplied < logEntries.size()) {
+
+        const LogEntry& entry =
+            logEntries[static_cast<std::size_t>(lastApplied)];
+
+        if (entry.operation == LogOperation::PUT) {
+
+            if (!stateMachine.put(entry.key, entry.value)) {
+                return;
+            }
+
+        } else if (entry.operation == LogOperation::DELETE) {
+
+            // Deleting a missing key is a valid no-op.
+            stateMachine.remove(entry.key);
+
+        } else {
+            return;
+        }
+
+        // The entry has now been applied successfully.
+        lastApplied++;
+    }
+}
+
+// Advance commit index without moving it backwards.
+void RaftNode::advanceCommitIndex(std::uint64_t index) {
+
+    if (index > commitIndex && index <= lastLogIndex) {
+        commitIndex = index;
+        applyCommittedEntries();
+    }
 }
 
 // Add a new entry to the Raft log.
 bool RaftNode::appendLogEntry(const LogEntry& entry) {
 
-    if (lastLogIndex == std::numeric_limits<std::uint64_t>::max()) {
+    if (lastLogIndex ==
+        std::numeric_limits<std::uint64_t>::max()) {
         return false;
     }
 
@@ -98,6 +150,12 @@ void RaftNode::becomeFollower(std::uint64_t term) {
 }
 
 void RaftNode::becomeCandidate() {
+
+    if (currentTerm ==
+        std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("Raft term overflow.");
+    }
+
     state = NodeState::CANDIDATE;
     currentTerm++;
     votedFor = nodeId;
@@ -167,19 +225,16 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         false
     };
 
-    // Reject invalid sender or destination.
     if (message.from <= 0 ||
         message.from == nodeId ||
         message.to != nodeId) {
         return response;
     }
 
-    // Reject messages from older terms.
     if (message.term < currentTerm) {
         return response;
     }
 
-    // Accept the newer term and become a follower.
     if (message.term > currentTerm) {
         becomeFollower(message.term);
     } else if (state != NodeState::FOLLOWER) {
@@ -214,7 +269,7 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         return response;
     }
 
-    // Validate all incoming entries before modifying the log.
+    // Validate incoming entries before modifying the log.
     std::uint64_t expectedIndex = message.prevLogIndex + 1;
     std::uint64_t previousTerm = message.prevLogTerm;
 
@@ -230,7 +285,6 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
             return response;
         }
 
-        // Never overwrite an already committed entry.
         if (entry.index <= logEntries.size()) {
 
             const LogEntry& localEntry =
@@ -243,15 +297,16 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
 
         } else if (entry.index <= lastLogIndex) {
 
-            // Metadata and actual log contents do not agree.
             return response;
         }
 
         if (expectedIndex ==
             std::numeric_limits<std::uint64_t>::max()) {
+
             if (&entry != &message.entries.back()) {
                 return response;
             }
+
         } else {
             expectedIndex++;
         }
@@ -267,12 +322,10 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
             const LogEntry& localEntry =
                 logEntries[entry.index - 1];
 
-            // Same index and term: keep the existing entry.
             if (localEntry.term == entry.term) {
                 continue;
             }
 
-            // Different term: remove the conflicting suffix.
             logEntries.erase(
                 logEntries.begin() + (entry.index - 1),
                 logEntries.end()
@@ -285,7 +338,6 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
                 : logEntries.back().term;
         }
 
-        // Append the new entry.
         if (entry.index == lastLogIndex + 1) {
 
             logEntries.push_back(entry);
@@ -295,15 +347,13 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         }
     }
 
-    // Update commit index without moving it backwards.
+    // Advance commit index and apply committed entries.
     std::uint64_t newCommitIndex =
         message.leaderCommit < lastLogIndex
             ? message.leaderCommit
             : lastLogIndex;
 
-    if (newCommitIndex > commitIndex) {
-        commitIndex = newCommitIndex;
-    }
+    advanceCommitIndex(newCommitIndex);
 
     response.success = true;
 

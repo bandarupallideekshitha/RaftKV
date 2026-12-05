@@ -1,4 +1,4 @@
-
+﻿
 #include <iostream>
 #include <stdexcept>
 #include <type_traits>
@@ -636,6 +636,58 @@ int main() {
           committedFollower.getLogEntries()[0].value == "A" &&
           committedFollower.getCommitIndex() == 1);
 
+    // Replicated state machine tests.
+    std::cout << "\n===== State Machine Tests =====\n\n";
+
+    RaftNode stateNode(100);
+    stateNode.becomeCandidate();
+
+    LogEntry stateFirstEntry{
+        1, 1, LogOperation::PUT, "name", "Alice"
+    };
+
+    check("Append PUT entry to state machine node",
+          stateNode.appendLogEntry(stateFirstEntry));
+
+    std::string storedValue;
+
+    check("Uncommitted entry is not applied",
+          !stateNode.getValue("name", storedValue));
+
+    check("Last applied remains zero before commitment",
+          stateNode.getLastApplied() == 0);
+
+    stateNode.advanceCommitIndex(1);
+
+    check("Committed PUT is applied",
+          stateNode.getValue("name", storedValue) &&
+          storedValue == "Alice");
+
+    check("Last applied advances after commitment",
+          stateNode.getLastApplied() == 1);
+
+    stateNode.advanceCommitIndex(1);
+
+    check("Repeated commit notification is safe",
+          stateNode.getLastApplied() == 1);
+
+    LogEntry stateSecondEntry{
+        2, 1, LogOperation::DELETE, "name", ""
+    };
+
+    check("Append DELETE entry",
+          stateNode.appendLogEntry(stateSecondEntry));
+
+    check("Value still exists before DELETE commitment",
+          stateNode.getValue("name", storedValue));
+
+    stateNode.advanceCommitIndex(2);
+
+    check("Committed DELETE removes the value",
+          !stateNode.getValue("name", storedValue));
+
+    check("Last applied advances after DELETE",
+          stateNode.getLastApplied() == 2);
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';
@@ -643,3 +695,4 @@ int main() {
 
     return failed == 0 ? 0 : 1;
 }
+
