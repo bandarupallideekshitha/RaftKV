@@ -1,6 +1,4 @@
 
-
-
 #include <iostream>
 #include <stdexcept>
 #include <type_traits>
@@ -230,13 +228,13 @@ int main() {
     RaftNode heartbeatFollower(17);
 
     AppendEntriesMessage heartbeat{
-        18,  // Leader ID
-        17,  // Follower ID
-        1,   // Leader term
-        0,   // Previous log index
-        0,   // Previous log term
-        {},  // Empty log entries
-        0    // Leader commit index
+        18,
+        17,
+        1,
+        0,
+        0,
+        {},
+        0
     };
 
     AppendEntriesResponseMessage appendResponse =
@@ -382,6 +380,85 @@ int main() {
 
     check("Reject heartbeat from the same node",
           !appendResponse.success);
+
+    // Raft log append tests.
+    std::cout << "\n===== Raft Log Append Tests =====\n\n";
+
+    RaftNode appendNode(33);
+    appendNode.becomeFollower(2);
+
+    LogEntry firstEntry{
+        1, 1, LogOperation::PUT, "name", "Alice"
+    };
+
+    check("Append first valid log entry",
+          appendNode.appendLogEntry(firstEntry));
+
+    check("Store first entry in log",
+          appendNode.getLogEntries().size() == 1 &&
+          appendNode.getLogEntries()[0].key == "name" &&
+          appendNode.getLogEntries()[0].value == "Alice");
+
+    check("Update log metadata after first append",
+          appendNode.getLastLogIndex() == 1 &&
+          appendNode.getLastLogTerm() == 1);
+
+    LogEntry secondEntry{
+        2, 2, LogOperation::DELETE, "name", ""
+    };
+
+    check("Append second valid log entry",
+          appendNode.appendLogEntry(secondEntry));
+
+    check("Update log metadata after second append",
+          appendNode.getLastLogIndex() == 2 &&
+          appendNode.getLastLogTerm() == 2);
+
+    // Invalid index: the next expected index is 3, not 4.
+    LogEntry wrongIndexEntry{
+        4, 2, LogOperation::PUT, "city", "Hyderabad"
+    };
+
+    check("Reject non-sequential log index",
+          !appendNode.appendLogEntry(wrongIndexEntry));
+
+    // Reject an entry from a term greater than the node's current term.
+    LogEntry futureTermEntry{
+        3, 3, LogOperation::PUT, "city", "Hyderabad"
+    };
+
+    check("Reject log entry from a future term",
+          !appendNode.appendLogEntry(futureTermEntry));
+
+    // Log terms must be non-decreasing.
+    LogEntry olderTermEntry{
+        3, 1, LogOperation::PUT, "city", "Hyderabad"
+    };
+
+    check("Reject log entry with decreasing term",
+          !appendNode.appendLogEntry(olderTermEntry));
+
+    LogEntry emptyKeyEntry{
+        3, 2, LogOperation::PUT, "", "value"
+    };
+
+    check("Reject log entry with empty key",
+          !appendNode.appendLogEntry(emptyKeyEntry));
+
+    LogEntry invalidOperationEntry{
+        3, 2,
+        static_cast<LogOperation>(99),
+        "city",
+        "Hyderabad"
+    };
+
+    check("Reject log entry with invalid operation",
+          !appendNode.appendLogEntry(invalidOperationEntry));
+
+    check("Rejected entries do not modify the log",
+          appendNode.getLogEntries().size() == 2 &&
+          appendNode.getLastLogIndex() == 2 &&
+          appendNode.getLastLogTerm() == 2);
 
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";

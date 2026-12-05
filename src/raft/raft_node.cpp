@@ -1,6 +1,5 @@
 
 
-
 #include "raft/raft_node.h"
 
 #include <limits>
@@ -44,9 +43,53 @@ std::uint64_t RaftNode::getLastLogTerm() const {
     return lastLogTerm;
 }
 
-// Return all stored log entries.
 const std::vector<LogEntry>& RaftNode::getLogEntries() const {
     return logEntries;
+}
+
+// Add a new entry to the Raft log.
+bool RaftNode::appendLogEntry(const LogEntry& entry) {
+
+    // Reject an invalid log index.
+    if (lastLogIndex == std::numeric_limits<std::uint64_t>::max()) {
+        return false;
+    }
+
+    if (entry.index != lastLogIndex + 1) {
+        return false;
+    }
+
+    // Reject entries from a future term.
+    if (entry.term > currentTerm) {
+        return false;
+    }
+
+    // Log entry terms must not go backwards.
+    if (entry.term < lastLogTerm) {
+        return false;
+    }
+
+    // Reject empty keys.
+    if (entry.key.empty()) {
+        return false;
+    }
+
+    // Validate the operation.
+    if (entry.operation != LogOperation::PUT &&
+        entry.operation != LogOperation::DELETE) {
+        return false;
+    }
+
+    // DELETE entries do not need a value.
+    // PUT entries may contain an empty value.
+
+    logEntries.push_back(entry);
+
+    // Update the latest log information.
+    lastLogIndex = entry.index;
+    lastLogTerm = entry.term;
+
+    return true;
 }
 
 void RaftNode::becomeFollower(std::uint64_t term) {
@@ -59,10 +102,6 @@ void RaftNode::becomeFollower(std::uint64_t term) {
 }
 
 void RaftNode::becomeCandidate() {
-    if (currentTerm == std::numeric_limits<std::uint64_t>::max()) {
-        throw std::overflow_error("Raft term limit reached.");
-    }
-
     state = NodeState::CANDIDATE;
     currentTerm++;
     votedFor = nodeId;
@@ -82,12 +121,6 @@ void RaftNode::updateLogInfo(
     std::uint64_t index,
     std::uint64_t term
 ) {
-    if (term > currentTerm) {
-        throw std::invalid_argument(
-            "Log entry term cannot exceed current term."
-        );
-    }
-
     lastLogIndex = index;
     lastLogTerm = term;
 }
@@ -98,72 +131,63 @@ VoteResponse RaftNode::requestVote(
     std::uint64_t candidateLastLogIndex,
     std::uint64_t candidateLastLogTerm
 ) {
-    // Reject invalid candidate IDs.
-    if (candidateId <= 0) {
-        return {currentTerm, false};
-    }
-
-    // Reject outdated election terms.
-    if (term < currentTerm) {
-        return {currentTerm, false};
-    }
-
-    // Update term when a newer request arrives.
     if (term > currentTerm) {
         becomeFollower(term);
     }
 
-    // Check whether the candidate's log is up-to-date.
-    bool candidateLogIsUpToDate =
+    if (candidateId <= 0 || candidateId == nodeId ||
+        term < currentTerm) {
+        return {currentTerm, false};
+    }
+
+    bool logIsUpToDate =
         candidateLastLogTerm > lastLogTerm ||
         (candidateLastLogTerm == lastLogTerm &&
          candidateLastLogIndex >= lastLogIndex);
 
-    if (!candidateLogIsUpToDate) {
+    if (!logIsUpToDate) {
         return {currentTerm, false};
     }
 
-    // Grant a vote if no vote has been given
-    // or the vote was already given to this candidate.
     if (votedFor == -1 || votedFor == candidateId) {
         votedFor = candidateId;
-        state = NodeState::FOLLOWER;
-
         return {currentTerm, true};
     }
 
     return {currentTerm, false};
 }
 
-// Process an AppendEntries message or heartbeat.
 AppendEntriesResponseMessage RaftNode::handleAppendEntries(
     const AppendEntriesMessage& message
 ) {
-    // Reject invalid node IDs.
+    AppendEntriesResponseMessage response{
+        nodeId,
+        message.from,
+        currentTerm,
+        false
+    };
+
     if (message.from <= 0 || message.from == nodeId) {
-        return {nodeId, message.from, currentTerm, false};
+        return response;
     }
 
-    // Reject messages from an outdated leader.
     if (message.term < currentTerm) {
-        return {nodeId, message.from, currentTerm, false};
+        return response;
     }
 
-    // Update term when a newer leader appears.
     if (message.term > currentTerm) {
         becomeFollower(message.term);
-    } else {
-        // A same-term leader makes a candidate or
-        // existing leader step down.
+    } else if (state != NodeState::FOLLOWER) {
         state = NodeState::FOLLOWER;
     }
 
-    // Check whether the previous log entry matches.
+    response.term = currentTerm;
+
     if (message.prevLogIndex != lastLogIndex ||
         message.prevLogTerm != lastLogTerm) {
-        return {nodeId, message.from, currentTerm, false};
+        return response;
     }
 
-    // Accept the heartbeat or AppendEntries request.
-    return {nodeId, message.from, currentTerm, true};
+    response.success = true;
+    return response;
 }
