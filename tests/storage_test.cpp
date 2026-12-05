@@ -171,6 +171,17 @@ int main() {
                                verifyDatabase.get("version", value) &&
                                value == "new";
 
+    // Diagnostic output to identify the failing operation.
+    std::cout << "\nTest 12 Diagnostics:\n";
+    std::cout << "First save: "
+              << (firstSave ? "SUCCESS" : "FAILED") << "\n";
+
+    std::cout << "Second save: "
+              << (secondSave ? "SUCCESS" : "FAILED") << "\n";
+
+    std::cout << "Updated value verification: "
+              << (updatedValueCorrect ? "SUCCESS" : "FAILED") << "\n\n";
+
     if (firstSave && secondSave && updatedValueCorrect) {
         std::cout << "[PASS] Save new data over existing database\n";
         passed++;

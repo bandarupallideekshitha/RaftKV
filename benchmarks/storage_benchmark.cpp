@@ -2,13 +2,16 @@
 #include <iostream>
 #include <string>
 #include <chrono>
+#include <cstdio>
 
 #include "storage/key_value_store.h"
 
-// Run benchmark for a given number of records.
 void runBenchmark(int numberOfRecords) {
     KeyValueStore database;
     std::string retrievedValue;
+
+    std::string filename =
+        "benchmark_" + std::to_string(numberOfRecords) + ".txt";
 
     std::cout << "\n----------------------------------\n";
     std::cout << "Testing " << numberOfRecords << " records\n";
@@ -63,12 +66,27 @@ void runBenchmark(int numberOfRecords) {
 
     bool deleteSuccess = true;
 
+    // Deletion is measured on a separate database.
+    KeyValueStore deleteDatabase;
+
     for (int i = 0; i < numberOfRecords; i++) {
         std::string key = "key" + std::to_string(i);
+        std::string value = "value" + std::to_string(i);
 
-        if (!database.remove(key)) {
+        if (!deleteDatabase.put(key, value)) {
             deleteSuccess = false;
             break;
+        }
+    }
+
+    if (deleteSuccess) {
+        for (int i = 0; i < numberOfRecords; i++) {
+            std::string key = "key" + std::to_string(i);
+
+            if (!deleteDatabase.remove(key)) {
+                deleteSuccess = false;
+                break;
+            }
         }
     }
 
@@ -79,6 +97,47 @@ void runBenchmark(int numberOfRecords) {
             deleteEnd - deleteStart
         ).count();
 
+    // Measure saving to disk.
+    auto saveStart = std::chrono::steady_clock::now();
+
+    bool saveSuccess = database.saveToFile(filename);
+
+    auto saveEnd = std::chrono::steady_clock::now();
+
+    double saveTime =
+        std::chrono::duration<double, std::milli>(
+            saveEnd - saveStart
+        ).count();
+
+    // Measure loading from disk.
+    KeyValueStore recoveredDatabase;
+
+    auto loadStart = std::chrono::steady_clock::now();
+
+    bool loadSuccess =
+        saveSuccess &&
+        recoveredDatabase.loadFromFile(filename);
+
+    auto loadEnd = std::chrono::steady_clock::now();
+
+    double loadTime =
+        std::chrono::duration<double, std::milli>(
+            loadEnd - loadStart
+        ).count();
+
+    // Verify recovered records.
+    bool recoveryVerified = loadSuccess;
+
+    for (int i = 0; recoveryVerified && i < numberOfRecords; i++) {
+        std::string key = "key" + std::to_string(i);
+        std::string expectedValue = "value" + std::to_string(i);
+
+        if (!recoveredDatabase.get(key, retrievedValue) ||
+            retrievedValue != expectedValue) {
+            recoveryVerified = false;
+        }
+    }
+
     // Display results.
     std::cout << "Insertion: " << insertTime << " ms"
               << " | " << (insertSuccess ? "PASS" : "FAIL") << "\n";
@@ -88,10 +147,19 @@ void runBenchmark(int numberOfRecords) {
 
     std::cout << "Deletion:  " << deleteTime << " ms"
               << " | " << (deleteSuccess ? "PASS" : "FAIL") << "\n";
+
+    std::cout << "Disk save: " << saveTime << " ms"
+              << " | " << (saveSuccess ? "PASS" : "FAIL") << "\n";
+
+    std::cout << "Disk load: " << loadTime << " ms"
+              << " | " << (recoveryVerified ? "PASS" : "FAIL") << "\n";
+
+    // Remove the benchmark database file.
+    std::remove(filename.c_str());
 }
 
 int main() {
-    std::cout << "===== RaftKV Scalability Benchmark =====\n";
+    std::cout << "===== RaftKV Storage Performance Benchmark =====\n";
 
     runBenchmark(1000);
     runBenchmark(10000);
