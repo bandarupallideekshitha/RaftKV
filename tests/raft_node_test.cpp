@@ -1,5 +1,6 @@
 
 
+
 #include <iostream>
 
 #include "raft/raft_node.h"
@@ -47,34 +48,65 @@ int main() {
           node.getCurrentTerm() == 2 &&
           node.getVotedFor() == -1);
 
-    // Voting tests
+    // Basic voting tests
     std::cout << "\n===== Raft Voting Tests =====\n\n";
 
     RaftNode voter(10);
 
     check("Grant vote to first candidate",
-          voter.requestVote(20, 1));
+          voter.requestVote(20, 1, 0, 0));
 
     check("Record candidate vote",
           voter.getVotedFor() == 20);
 
     check("Reject second candidate in same term",
-          !voter.requestVote(30, 1));
+          !voter.requestVote(30, 1, 0, 0));
 
     check("Allow repeat request from same candidate",
-          voter.requestVote(20, 1));
+          voter.requestVote(20, 1, 0, 0));
 
     check("Reject outdated term",
-          !voter.requestVote(30, 0));
+          !voter.requestVote(30, 0, 0, 0));
 
     check("Accept candidate in newer term",
-          voter.requestVote(30, 2));
+          voter.requestVote(30, 2, 0, 0));
 
     check("Update term after newer request",
           voter.getCurrentTerm() == 2);
 
     check("Update recorded vote",
           voter.getVotedFor() == 30);
+
+    // Log freshness tests
+    std::cout << "\n===== Log Freshness Tests =====\n\n";
+
+    RaftNode logVoter(100);
+
+    logVoter.updateLogInfo(5, 3);
+
+    check("Store latest log information",
+          logVoter.getLastLogIndex() == 5 &&
+          logVoter.getLastLogTerm() == 3);
+
+    check("Accept candidate with newer log term",
+          logVoter.requestVote(200, 1, 1, 4));
+
+    RaftNode indexVoter(101);
+
+    indexVoter.updateLogInfo(5, 3);
+
+    check("Accept candidate with longer log in same term",
+          indexVoter.requestVote(201, 1, 6, 3));
+
+    RaftNode outdatedVoter(102);
+
+    outdatedVoter.updateLogInfo(5, 3);
+
+    check("Reject candidate with older log term",
+          !outdatedVoter.requestVote(202, 1, 10, 2));
+
+    check("Reject candidate with shorter log in same term",
+          !outdatedVoter.requestVote(203, 1, 4, 3));
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";

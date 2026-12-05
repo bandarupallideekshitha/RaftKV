@@ -21,6 +21,11 @@ private:
 
     int votedFor;
 
+    // Information about the latest log entry.
+    std::uint64_t lastLogIndex;
+
+    std::uint64_t lastLogTerm;
+
 public:
     // Constructor
     explicit RaftNode(int id);
@@ -34,6 +39,10 @@ public:
 
     int getVotedFor() const;
 
+    std::uint64_t getLastLogIndex() const;
+
+    std::uint64_t getLastLogTerm() const;
+
     // Change node state
     void becomeFollower(std::uint64_t term);
 
@@ -41,8 +50,19 @@ public:
 
     void becomeLeader();
 
+    // Update log information
+    void updateLogInfo(
+        std::uint64_t index,
+        std::uint64_t term
+    );
+
     // Raft voting
-    bool requestVote(int candidateId, std::uint64_t term);
+    bool requestVote(
+        int candidateId,
+        std::uint64_t term,
+        std::uint64_t candidateLastLogIndex,
+        std::uint64_t candidateLastLogTerm
+    );
 };
 
 #endif
