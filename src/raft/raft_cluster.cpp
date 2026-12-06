@@ -1,14 +1,19 @@
 
 
-
 #include "raft/raft_cluster.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
-#include <algorithm>
+#include <utility>
 
-RaftCluster::RaftCluster(int numberOfNodes)
-    : simulatedTime(0) {
+RaftCluster::RaftCluster(
+    int numberOfNodes,
+    const std::string& storageDirectory
+)
+    : persistenceDirectory(storageDirectory),
+      simulatedTime(0) {
 
     if (numberOfNodes <= 0) {
         throw std::invalid_argument(
@@ -16,10 +21,30 @@ RaftCluster::RaftCluster(int numberOfNodes)
         );
     }
 
+    // Create the persistence directory when disk storage is enabled.
+    if (!persistenceDirectory.empty()) {
+        std::error_code error;
+
+        std::filesystem::create_directories(
+            persistenceDirectory,
+            error
+        );
+
+        if (error) {
+            throw std::runtime_error(
+                "Unable to create cluster persistence directory."
+            );
+        }
+    }
+
     for (int i = 0; i < numberOfNodes; i++) {
         int nodeId = i + 1;
 
-        nodes.emplace_back(nodeId);
+        nodes.emplace_back(
+            nodeId,
+            getNodePersistenceFile(nodeId)
+        );
+
         network.registerNode(nodeId);
 
         lastHeartbeatReceivedAt.push_back(0);
@@ -32,6 +57,22 @@ RaftCluster::RaftCluster(int numberOfNodes)
         nextIndex.push_back(1);
         matchIndex.push_back(0);
     }
+}
+
+// Return the persistence filename for an individual node.
+std::string RaftCluster::getNodePersistenceFile(
+    int nodeId
+) const {
+
+    if (persistenceDirectory.empty()) {
+        return "";
+    }
+
+    std::filesystem::path filePath =
+        std::filesystem::path(persistenceDirectory) /
+        ("node_" + std::to_string(nodeId) + ".raft");
+
+    return filePath.string();
 }
 
 int RaftCluster::getNodeCount() const {
@@ -63,6 +104,74 @@ void RaftCluster::setNodeAvailability(
     network.setNodeAvailability(
         node.getNodeId(),
         available
+    );
+}
+
+// Simulate a node crash.
+void RaftCluster::crashNode(int nodeIndex) {
+
+    RaftNode& node = getNode(nodeIndex);
+
+    // Mark the node as unavailable.
+    network.setNodeAvailability(
+        node.getNodeId(),
+        false
+    );
+
+    // Remove pending messages for this node.
+    network.clearMessagesForNode(
+        node.getNodeId()
+    );
+}
+
+// Restart a crashed node using its persistent state.
+void RaftCluster::restartNode(int nodeIndex) {
+
+    // Validate the requested node index.
+    getNode(nodeIndex);
+
+    if (persistenceDirectory.empty()) {
+        throw std::logic_error(
+            "Node restart requires persistent cluster storage."
+        );
+    }
+
+    RaftNode& oldNode = nodes[nodeIndex];
+
+    if (network.isNodeAvailable(oldNode.getNodeId())) {
+        throw std::logic_error(
+            "Cannot restart a node that is already available."
+        );
+    }
+
+    int nodeId = oldNode.getNodeId();
+
+    // Clear any remaining messages before recovery.
+    network.clearMessagesForNode(nodeId);
+
+    // Construct a new node using its original persistence file.
+    // Its constructor restores term, vote, log and committed state.
+    RaftNode recoveredNode(
+        nodeId,
+        getNodePersistenceFile(nodeId)
+    );
+
+    // Replace the old node object with the recovered node.
+    nodes[nodeIndex] = std::move(recoveredNode);
+
+    // Reset election and heartbeat timers.
+    lastHeartbeatReceivedAt[nodeIndex] = simulatedTime;
+    lastHeartbeatSentAt[nodeIndex] = simulatedTime;
+
+    // Force the current leader to send the recovered node
+    // the log entries it needs.
+    nextIndex[nodeIndex] = 1;
+    matchIndex[nodeIndex] = 0;
+
+    // Make the recovered node available again.
+    network.setNodeAvailability(
+        nodeId,
+        true
     );
 }
 
@@ -383,8 +492,6 @@ bool RaftCluster::updateLeaderCommitIndex(int leaderIndex) {
          index > leader.getCommitIndex();
          index--) {
 
-        // Raft's leader commit rule:
-        // directly advance commitment only for a current-term entry.
         if (log[index - 1].term != leader.getCurrentTerm()) {
             continue;
         }

@@ -1,5 +1,4 @@
 
-
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -83,3 +82,15 @@ add_executable(raft_node_persistence_tests
 )
 
 target_include_directories(raft_node_persistence_tests PRIVATE include)
+
+# Raft cluster crash and restart recovery tests
+add_executable(raft_cluster_recovery_tests
+    tests/raft_cluster_recovery_test.cpp
+    src/raft/raft_cluster.cpp
+    src/raft/raft_node.cpp
+    src/network/simulated_network.cpp
+    src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_cluster_recovery_tests PRIVATE include)

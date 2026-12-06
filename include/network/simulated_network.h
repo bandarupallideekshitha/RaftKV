@@ -31,6 +31,9 @@ public:
     // Change node availability.
     void setNodeAvailability(int nodeId, bool available);
 
+    // Clear all pending messages for a node.
+    void clearMessagesForNode(int nodeId);
+
     // Check whether a node is available.
     bool isNodeAvailable(int nodeId) const;
 

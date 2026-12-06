@@ -17,6 +17,9 @@ private:
     // Handles communication between nodes.
     SimulatedNetwork network;
 
+    // Directory used to store individual node persistence files.
+    std::string persistenceDirectory;
+
     // Simulated clock.
     std::uint64_t simulatedTime;
 
@@ -51,8 +54,14 @@ private:
     // Tell followers about the updated commit index.
     void notifyFollowersOfCommit(int leaderIndex);
 
+    // Get the persistence filename for a node.
+    std::string getNodePersistenceFile(int nodeId) const;
+
 public:
-    explicit RaftCluster(int numberOfNodes);
+    explicit RaftCluster(
+        int numberOfNodes,
+        const std::string& storageDirectory = ""
+    );
 
     int getNodeCount() const;
 
@@ -60,6 +69,12 @@ public:
     const RaftNode& getNode(int index) const;
 
     void setNodeAvailability(int nodeIndex, bool available);
+
+    // Simulate a node crash and clear its pending messages.
+    void crashNode(int nodeIndex);
+
+    // Restart a node and restore its saved Raft state.
+    void restartNode(int nodeIndex);
 
     bool runElection(int candidateIndex);
 

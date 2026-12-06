@@ -34,6 +34,21 @@ void SimulatedNetwork::setNodeAvailability(
     it->second = available;
 }
 
+// Clear all pending messages for a node.
+void SimulatedNetwork::clearMessagesForNode(int nodeId) {
+    auto it = nodeAvailability.find(nodeId);
+
+    if (it == nodeAvailability.end()) {
+        throw std::invalid_argument("Node is not registered.");
+    }
+
+    voteRequests[nodeId] = {};
+    voteResponses[nodeId] = {};
+
+    appendEntriesRequests[nodeId] = {};
+    appendEntriesResponses[nodeId] = {};
+}
+
 // Check whether a node is available.
 bool SimulatedNetwork::isNodeAvailable(int nodeId) const {
     auto it = nodeAvailability.find(nodeId);

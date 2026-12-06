@@ -49,7 +49,6 @@ int main() {
           receivedRequest.to == 2 &&
           receivedRequest.term == 1);
 
-    // Test empty request queue.
     check("Reject receiving from empty queue",
           !network.receiveVoteRequest(2, receivedRequest));
 
@@ -119,15 +118,14 @@ int main() {
     // Heartbeat transport tests.
     std::cout << "\n===== Heartbeat Transport Tests =====\n\n";
 
-    // Leader node 1 sends a heartbeat to follower node 2.
     AppendEntriesMessage heartbeat{
-        1,      // Leader ID
-        2,      // Follower ID
-        2,      // Current term
-        0,      // Previous log index
-        0,      // Previous log term
-        {},     // Empty entries: this is a heartbeat
-        0       // Leader commit index
+        1,
+        2,
+        2,
+        0,
+        0,
+        {},
+        0
     };
 
     check("Send heartbeat from leader to follower",
@@ -147,7 +145,6 @@ int main() {
           receivedHeartbeat.entries.empty() &&
           receivedHeartbeat.leaderCommit == 0);
 
-    // Follower sends an acknowledgement.
     AppendEntriesResponseMessage heartbeatResponse{
         2,
         1,
@@ -172,7 +169,6 @@ int main() {
           receivedHeartbeatResponse.term == 2 &&
           receivedHeartbeatResponse.success);
 
-    // Test empty heartbeat queue.
     check("Reject receiving from empty heartbeat queue",
           !network.receiveAppendEntries(2, receivedHeartbeat));
 
@@ -188,6 +184,64 @@ int main() {
 
     check("Reject heartbeat from unavailable leader",
           !network.sendAppendEntries(heartbeat));
+
+    // Message cleanup tests.
+    std::cout << "\n===== Message Cleanup Tests =====\n\n";
+
+    // Restore all nodes.
+    network.setNodeAvailability(1, true);
+    network.setNodeAvailability(2, true);
+
+    // Queue a vote request for node 2.
+    check("Queue vote request for cleanup",
+          network.sendVoteRequest(request));
+
+    // Queue a vote response for node 2.
+    RequestVoteResponseMessage cleanupVoteResponse{
+        1, 2, 3, true
+    };
+
+    check("Queue vote response for cleanup",
+          network.sendVoteResponse(cleanupVoteResponse));
+
+    // Queue an AppendEntries request for node 2.
+    AppendEntriesMessage cleanupAppendEntries{
+        1, 2, 3, 0, 0, {}, 0
+    };
+
+    check("Queue AppendEntries request for cleanup",
+          network.sendAppendEntries(cleanupAppendEntries));
+
+    // Queue an AppendEntries response for node 2.
+    AppendEntriesResponseMessage cleanupAppendEntriesResponse{
+        1, 2, 3, true
+    };
+
+    check("Queue AppendEntries response for cleanup",
+          network.sendAppendEntriesResponse(
+              cleanupAppendEntriesResponse
+          ));
+
+    // Clear all pending messages for node 2.
+    network.clearMessagesForNode(2);
+
+    check("Clear pending vote requests",
+          !network.receiveVoteRequest(2, receivedRequest));
+
+    check("Clear pending vote responses",
+          !network.receiveVoteResponse(2, receivedResponse));
+
+    check("Clear pending AppendEntries requests",
+          !network.receiveAppendEntries(2, receivedHeartbeat));
+
+    check("Clear pending AppendEntries responses",
+          !network.receiveAppendEntriesResponse(
+              2,
+              receivedHeartbeatResponse
+          ));
+
+    check("Keep node registered after message cleanup",
+          network.isNodeAvailable(2));
 
     // Test summary.
     std::cout << "\n===== Test Summary =====\n";
