@@ -1,4 +1,5 @@
 
+
 #ifndef RAFT_MESSAGE_H
 #define RAFT_MESSAGE_H
 
@@ -44,6 +45,9 @@ struct AppendEntriesMessage {
 
     // Leader's commit index.
     std::uint64_t leaderCommit;
+
+    // Identifies this particular replication request.
+    std::uint64_t requestId = 0;
 };
 
 // Response sent by a follower after processing AppendEntries.
@@ -54,6 +58,12 @@ struct AppendEntriesResponseMessage {
     std::uint64_t term;
 
     bool success;
+
+    // Identifies the request being acknowledged.
+    std::uint64_t requestId = 0;
+
+    // Highest log index confirmed by this response.
+    std::uint64_t matchIndex = 0;
 };
 
 #endif

@@ -1,14 +1,14 @@
 
+
 #include "network/message_serializer.h"
 
 #include <cstdint>
-#include <limits>
 #include <type_traits>
 
 namespace {
 
 constexpr std::uint32_t MESSAGE_MAGIC = 0x524B564D;
-constexpr std::uint8_t MESSAGE_VERSION = 1;
+constexpr std::uint8_t MESSAGE_VERSION = 2;
 
 constexpr std::uint32_t REQUEST_VOTE = 1;
 constexpr std::uint32_t REQUEST_VOTE_RESPONSE = 2;
@@ -68,7 +68,8 @@ public:
     bool readNumber(T& value) {
         static_assert(std::is_integral_v<T>);
 
-        if (data.size() - position < sizeof(T)) {
+        if (position > data.size() ||
+            data.size() - position < sizeof(T)) {
             return false;
         }
 
@@ -93,6 +94,7 @@ public:
 
         if (!readNumber(length) ||
             length > MAX_STRING_SIZE ||
+            position > data.size() ||
             length > data.size() - position) {
             return false;
         }
@@ -148,11 +150,10 @@ bool validNodeId(int id) {
 bool validLogEntry(const LogEntry& entry) {
     return entry.index > 0 &&
            entry.key.size() <= MAX_STRING_SIZE &&
+           entry.value.size() <= MAX_STRING_SIZE &&
            (entry.operation == LogOperation::PUT ||
             entry.operation == LogOperation::DELETE) &&
-           entry.term > 0 &&
-           entry.term <=
-               std::numeric_limits<std::uint64_t>::max();
+           entry.term > 0;
 }
 
 void writeLogEntry(Writer& writer, const LogEntry& entry) {
@@ -291,13 +292,15 @@ std::vector<char> MessageSerializer::serialize(
     writer.writeNumber(message.prevLogTerm);
     writer.writeNumber(message.leaderCommit);
 
+    // New field: identifies this replication request.
+    writer.writeNumber(message.requestId);
+
     writer.writeNumber<std::uint32_t>(
         static_cast<std::uint32_t>(message.entries.size())
     );
 
     for (const LogEntry& entry : message.entries) {
-        if (!validLogEntry(entry) ||
-            entry.value.size() > MAX_STRING_SIZE) {
+        if (!validLogEntry(entry)) {
             return {};
         }
 
@@ -323,6 +326,7 @@ bool MessageSerializer::deserialize(
         !reader.readNumber(result.prevLogIndex) ||
         !reader.readNumber(result.prevLogTerm) ||
         !reader.readNumber(result.leaderCommit) ||
+        !reader.readNumber(result.requestId) ||
         !reader.readNumber(entryCount) ||
         entryCount > MAX_ENTRIES ||
         !validNodeId(result.from) ||
@@ -366,6 +370,10 @@ std::vector<char> MessageSerializer::serialize(
     writer.writeNumber(message.term);
     writer.writeBool(message.success);
 
+    // New fields: identify the request and confirm replicated index.
+    writer.writeNumber(message.requestId);
+    writer.writeNumber(message.matchIndex);
+
     return writer.data;
 }
 
@@ -381,6 +389,8 @@ bool MessageSerializer::deserialize(
         !reader.readNumber(result.to) ||
         !reader.readNumber(result.term) ||
         !reader.readBool(result.success) ||
+        !reader.readNumber(result.requestId) ||
+        !reader.readNumber(result.matchIndex) ||
         !reader.finished() ||
         !validNodeId(result.from) ||
         !validNodeId(result.to)) {

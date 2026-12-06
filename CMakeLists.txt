@@ -129,3 +129,16 @@ add_executable(tcp_message_tests
 )
 target_include_directories(tcp_message_tests PRIVATE include)
 target_link_libraries(tcp_message_tests PRIVATE ws2_32)
+# Independent TCP-based Raft server
+add_library(raft_server
+    src/raft/raft_server.cpp
+    src/raft/raft_node.cpp
+    src/network/tcp_network.cpp
+    src/network/message_serializer.cpp
+    src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_server PUBLIC include)
+
+target_link_libraries(raft_server PUBLIC ws2_32)

@@ -1,4 +1,5 @@
 
+
 #include "network/tcp_network.h"
 
 #include <iostream>
@@ -86,7 +87,7 @@ int main() {
         "RequestVoteResponse contents match"
     );
 
-    // Test 3: AppendEntries (Node 1 -> Node 2)
+    // Test 3: AppendEntries with request ID.
     AppendEntriesMessage appendEntries{
         1, 2, 6, 3, 5,
         {
@@ -99,7 +100,8 @@ int main() {
                 "city", "Hyderabad"
             }
         },
-        2
+        2,
+        45678
     };
 
     AppendEntriesMessage receivedAppendEntries{};
@@ -129,13 +131,14 @@ int main() {
         receivedAppendEntries.entries[0].value == "Deekshitha" &&
         receivedAppendEntries.entries[1].key == "city" &&
         receivedAppendEntries.entries[1].value == "Hyderabad" &&
-        receivedAppendEntries.leaderCommit == 2,
-        "AppendEntries message contents match"
+        receivedAppendEntries.leaderCommit == 2 &&
+        receivedAppendEntries.requestId == 45678,
+        "AppendEntries contents and request ID match"
     );
 
-    // Test 4: AppendEntriesResponse (Node 2 -> Node 1)
+    // Test 4: AppendEntriesResponse with request ID and match index.
     AppendEntriesResponseMessage appendResponse{
-        2, 1, 6, true
+        2, 1, 6, true, 45678, 5
     };
 
     AppendEntriesResponseMessage receivedAppendResponse{};
@@ -158,8 +161,10 @@ int main() {
         receivedAppendResponse.from == 2 &&
         receivedAppendResponse.to == 1 &&
         receivedAppendResponse.term == 6 &&
-        receivedAppendResponse.success,
-        "AppendEntriesResponse contents match"
+        receivedAppendResponse.success &&
+        receivedAppendResponse.requestId == 45678 &&
+        receivedAppendResponse.matchIndex == 5,
+        "AppendEntriesResponse contents and replication fields match"
     );
 
     node1.stop();

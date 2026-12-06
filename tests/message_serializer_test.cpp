@@ -1,4 +1,5 @@
 
+
 #include "network/message_serializer.h"
 
 #include <iostream>
@@ -26,7 +27,6 @@ int main() {
     };
 
     auto voteData = MessageSerializer::serialize(vote);
-
     RequestVoteMessage restoredVote{};
 
     check(
@@ -64,7 +64,7 @@ int main() {
             voteResponse.voteGranted
     );
 
-    // Test 3: AppendEntries with log entries
+    // Test 3: AppendEntries with log entries and request ID
     AppendEntriesMessage append;
 
     append.from = 1;
@@ -73,6 +73,7 @@ int main() {
     append.prevLogIndex = 2;
     append.prevLogTerm = 5;
     append.leaderCommit = 2;
+    append.requestId = 12345;
 
     append.entries.push_back({
         3, 6, LogOperation::PUT, "name", "Alice"
@@ -83,7 +84,6 @@ int main() {
     });
 
     auto appendData = MessageSerializer::serialize(append);
-
     AppendEntriesMessage restoredAppend;
 
     check(
@@ -99,6 +99,7 @@ int main() {
         restoredAppend.prevLogIndex == append.prevLogIndex &&
         restoredAppend.prevLogTerm == append.prevLogTerm &&
         restoredAppend.leaderCommit == append.leaderCommit &&
+        restoredAppend.requestId == append.requestId &&
         restoredAppend.entries.size() == 2 &&
         restoredAppend.entries[0].key == "name" &&
         restoredAppend.entries[0].value == "Alice" &&
@@ -111,6 +112,7 @@ int main() {
     heartbeat.from = 1;
     heartbeat.to = 3;
     heartbeat.term = 7;
+    heartbeat.requestId = 9876;
 
     auto heartbeatData =
         MessageSerializer::serialize(heartbeat);
@@ -124,12 +126,13 @@ int main() {
             heartbeatData,
             restoredHeartbeat
         ) &&
-        restoredHeartbeat.entries.empty()
+        restoredHeartbeat.entries.empty() &&
+        restoredHeartbeat.requestId == heartbeat.requestId
     );
 
-    // Test 5: AppendEntriesResponse
+    // Test 5: AppendEntriesResponse with request ID and match index
     AppendEntriesResponseMessage appendResponse{
-        2, 1, 6, true
+        2, 1, 6, true, 12345, 4
     };
 
     auto responseData =
@@ -147,7 +150,9 @@ int main() {
         restoredResponse.from == appendResponse.from &&
         restoredResponse.to == appendResponse.to &&
         restoredResponse.term == appendResponse.term &&
-        restoredResponse.success == appendResponse.success
+        restoredResponse.success == appendResponse.success &&
+        restoredResponse.requestId == appendResponse.requestId &&
+        restoredResponse.matchIndex == appendResponse.matchIndex
     );
 
     // Test 6: Reject empty input.

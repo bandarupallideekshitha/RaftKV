@@ -398,11 +398,15 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
     const AppendEntriesMessage& message
 ) {
 
+    // Echo the request ID so the leader can identify
+    // which replication request this response belongs to.
     AppendEntriesResponseMessage response{
         nodeId,
         message.from,
         currentTerm,
-        false
+        false,
+        message.requestId,
+        0
     };
 
     if (message.from <= 0 ||
@@ -575,7 +579,13 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         return response;
     }
 
+    // The request has been successfully processed.
     response.success = true;
+
+    // Confirm the highest index matched by this request.
+    response.matchIndex = message.entries.empty()
+        ? message.prevLogIndex
+        : message.entries.back().index;
 
     return response;
 }
