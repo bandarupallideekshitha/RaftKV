@@ -37,7 +37,6 @@ using IncomingRaftMessage = std::variant<
 class RaftServer {
 private:
 
-    // This server's node ID.
     int nodeId;
 
     // This node's Raft state and persistent storage.
@@ -97,66 +96,49 @@ private:
     // Randomized election timeout generator.
     std::mt19937 randomEngine;
 
-    // Receives TCP messages in the background.
     void receiveMessages();
 
-    // Processes incoming messages on the main thread.
     void processIncomingMessages();
 
-    // Starts a new leader election.
     void startElection();
 
-    // Checks whether the election has received enough votes.
     bool hasMajority() const;
 
-    // Resets the randomized election timeout.
     void resetElectionDeadline();
 
-    // Handles election and heartbeat deadlines.
     void processTimers();
 
-    // Sends messages to another node.
     bool sendMessage(
         int destinationNodeId,
         const std::vector<char>& message
     );
 
-    // Checks whether a node ID belongs to a configured peer.
     bool isKnownPeer(int peerId) const;
 
-    // Clears replication tracking when leadership changes.
     void resetReplicationState();
 
-    // Processes an incoming RequestVote message.
     void handleRequestVote(
         const RequestVoteMessage& message
     );
 
-    // Processes an incoming vote response.
     void handleRequestVoteResponse(
         const RequestVoteResponseMessage& message
     );
 
-    // Processes incoming AppendEntries.
     void handleAppendEntries(
         const AppendEntriesMessage& message
     );
 
-    // Processes an AppendEntries response.
     void handleAppendEntriesResponse(
         const AppendEntriesResponseMessage& message
     );
 
-    // Sends vote requests to all peers.
     void sendVoteRequests();
 
-    // Sends heartbeats and log entries to followers.
     void sendAppendEntries(int peerId);
 
-    // Sends heartbeats to all peers.
     void sendHeartbeats();
 
-    // Updates the leader's commit index using replication results.
     void updateLeaderCommitIndex();
 
 public:
@@ -183,7 +165,10 @@ public:
     // Starts the TCP server and receiver thread.
     bool start();
 
-    // Stops the server and joins its receiver thread.
+    // Requests the main processing loop to exit.
+    void requestStop();
+
+    // Stops the TCP server and joins its receiver thread.
     void stop();
 
     // Runs the main Raft processing loop.

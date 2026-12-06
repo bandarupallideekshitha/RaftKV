@@ -142,3 +142,13 @@ add_library(raft_server
 target_include_directories(raft_server PUBLIC include)
 
 target_link_libraries(raft_server PUBLIC ws2_32)
+# Independent Raft server executable
+add_executable(raft_server_node
+    src/core/raft_server_main.cpp
+)
+
+target_link_libraries(raft_server_node PRIVATE raft_server)
+
+set_target_properties(raft_server_node PROPERTIES
+    OUTPUT_NAME raft_server
+)

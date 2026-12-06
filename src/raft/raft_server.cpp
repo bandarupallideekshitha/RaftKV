@@ -3,6 +3,7 @@
 #include "raft/raft_server.h"
 
 #include <algorithm>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -146,10 +147,15 @@ bool RaftServer::start() {
     return true;
 }
 
+// Request the main Raft processing loop to exit.
+void RaftServer::requestStop() {
+    running = false;
+}
+
 // Stop the TCP server safely.
 void RaftServer::stop() {
 
-    running = false;
+    requestStop();
 
     if (receiverThread.joinable()) {
         receiverThread.join();
@@ -225,7 +231,7 @@ void RaftServer::receiveMessages() {
                     appendResponse
                 )) {
 
-                incoming = appendResponse;
+                incoming = std::move(appendResponse);
                 validMessage = true;
             }
         }
@@ -335,6 +341,13 @@ void RaftServer::startElection() {
         return;
     }
 
+    std::cout
+        << "[Node " << nodeId
+        << "] Became CANDIDATE. Term: "
+        << node.getCurrentTerm()
+        << ". Requesting votes."
+        << std::endl;
+
     resetReplicationState();
 
     leaderId = -1;
@@ -354,6 +367,12 @@ void RaftServer::startElection() {
         node.becomeLeader();
 
         leaderId = nodeId;
+
+        std::cout
+            << "[Node " << nodeId
+            << "] Became LEADER. Term: "
+            << node.getCurrentTerm()
+            << std::endl;
 
         const std::uint64_t initialNextIndex =
             node.getLastLogIndex() + 1;
@@ -390,7 +409,7 @@ void RaftServer::sendVoteRequests() {
     }
 }
 
-// Send a message to a particular peer.
+// Send a message to a particular node.
 bool RaftServer::sendMessage(
     int destinationNodeId,
     const std::vector<char>& message
@@ -440,6 +459,14 @@ void RaftServer::handleRequestVote(
     if (node.getCurrentTerm() > previousTerm ||
         (previousState == NodeState::LEADER &&
          node.getState() != NodeState::LEADER)) {
+
+        if (previousState != NodeState::FOLLOWER) {
+            std::cout
+                << "[Node " << nodeId
+                << "] Stepped down to FOLLOWER. Term: "
+                << node.getCurrentTerm()
+                << std::endl;
+        }
 
         resetReplicationState();
         leaderId = -1;
@@ -491,6 +518,12 @@ void RaftServer::handleRequestVoteResponse(
             return;
         }
 
+        std::cout
+            << "[Node " << nodeId
+            << "] Stepped down to FOLLOWER. Higher term received: "
+            << message.term
+            << std::endl;
+
         resetReplicationState();
 
         votesReceived.clear();
@@ -526,6 +559,14 @@ void RaftServer::handleRequestVoteResponse(
     resetReplicationState();
 
     leaderId = nodeId;
+
+    std::cout
+        << "[Node " << nodeId
+        << "] Became LEADER. Term: "
+        << node.getCurrentTerm()
+        << ". Votes received: "
+        << votesReceived.size()
+        << std::endl;
 
     const std::uint64_t initialNextIndex =
         node.getLastLogIndex() + 1;
@@ -578,12 +619,33 @@ void RaftServer::handleAppendEntries(
         if (previousState == NodeState::LEADER ||
             node.getCurrentTerm() != previousTerm) {
 
+            if (previousState == NodeState::LEADER) {
+                std::cout
+                    << "[Node " << nodeId
+                    << "] Stepped down to FOLLOWER. Term: "
+                    << node.getCurrentTerm()
+                    << std::endl;
+            }
+
             resetReplicationState();
         }
 
         // Only accept a leader ID from a message
         // whose term is not outdated.
         if (message.term >= previousTerm) {
+
+            if (response.success &&
+                leaderId != message.from) {
+
+                std::cout
+                    << "[Node " << nodeId
+                    << "] Recognized Node "
+                    << message.from
+                    << " as LEADER. Term: "
+                    << message.term
+                    << std::endl;
+            }
+
             leaderId = message.from;
         }
     }
@@ -614,6 +676,12 @@ void RaftServer::handleAppendEntriesResponse(
         catch (const std::exception&) {
             return;
         }
+
+        std::cout
+            << "[Node " << nodeId
+            << "] Stepped down to FOLLOWER. Higher term received: "
+            << message.term
+            << std::endl;
 
         resetReplicationState();
 
@@ -928,11 +996,10 @@ void RaftServer::processTimers() {
                 pendingSentIndex.erase(peer.nodeId);
                 replicationDeadline.erase(peer.nodeId);
 
-                retryDeadline[peer.nodeId] =
-                    now +
-                    std::chrono::milliseconds(
-                        REPLICATION_RETRY_MS
-                    );
+                // IMPORTANT:
+                // Do not wait another 500 ms after a timeout.
+                // The next heartbeat will retry this request.
+                retryDeadline.erase(peer.nodeId);
             }
         }
 
