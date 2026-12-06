@@ -94,3 +94,14 @@ add_executable(raft_cluster_recovery_tests
 )
 
 target_include_directories(raft_cluster_recovery_tests PRIVATE include)
+# Full Raft cluster restart recovery tests
+add_executable(raft_full_cluster_recovery_tests
+    tests/raft_full_cluster_recovery_test.cpp
+    src/raft/raft_cluster.cpp
+    src/raft/raft_node.cpp
+    src/network/simulated_network.cpp
+    src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_full_cluster_recovery_tests PRIVATE include)
