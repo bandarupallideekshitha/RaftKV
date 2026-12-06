@@ -1,0 +1,283 @@
+
+#include "storage/raft_storage.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <system_error>
+#include <utility>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+
+// Prevent Windows DELETE macro conflict.
+#ifdef DELETE
+#undef DELETE
+#endif
+
+#endif
+
+namespace {
+
+// Validate persistent Raft state before saving or loading.
+bool isValidState(const PersistentRaftState& state) {
+
+    if (state.votedFor < -1) {
+        return false;
+    }
+
+    std::uint64_t expectedIndex = 1;
+    std::uint64_t previousTerm = 0;
+
+    for (const LogEntry& entry : state.logEntries) {
+
+        if (entry.index != expectedIndex ||
+            entry.term > state.currentTerm ||
+            entry.term < previousTerm ||
+            entry.key.empty()) {
+            return false;
+        }
+
+        if (entry.operation != LogOperation::PUT &&
+            entry.operation != LogOperation::DELETE) {
+            return false;
+        }
+
+        if (expectedIndex ==
+            std::numeric_limits<std::uint64_t>::max()) {
+            return false;
+        }
+
+        expectedIndex++;
+        previousTerm = entry.term;
+    }
+
+    return true;
+}
+
+} // namespace
+
+// Store the filename used for persistent Raft state.
+RaftStorage::RaftStorage(const std::string& file)
+    : filename(file) {
+}
+
+// Save Raft state to disk.
+bool RaftStorage::save(
+    const PersistentRaftState& state
+) const {
+
+    if (filename.empty() || !isValidState(state)) {
+        return false;
+    }
+
+    std::filesystem::path destinationPath(filename);
+
+    std::filesystem::path temporaryPath =
+        destinationPath;
+
+    temporaryPath += ".tmp";
+
+    // Step 1: Write to a temporary file.
+    std::ofstream file(
+        temporaryPath,
+        std::ios::out | std::ios::trunc | std::ios::binary
+    );
+
+    if (!file.is_open()) {
+        return false;
+    }
+
+    // Step 2: Write file format and metadata.
+    file << "RAFTKV_STATE 1\n";
+
+    file << state.currentTerm << " "
+         << state.votedFor << " "
+         << state.logEntries.size() << "\n";
+
+    // Step 3: Write all log entries.
+    for (const LogEntry& entry : state.logEntries) {
+
+        const char* operation =
+            entry.operation == LogOperation::PUT
+                ? "PUT"
+                : "DELETE";
+
+        file << entry.index << " "
+             << entry.term << " "
+             << operation << " "
+             << std::quoted(entry.key) << " "
+             << std::quoted(entry.value) << "\n";
+    }
+
+    // Step 4: Verify writing.
+    file.flush();
+
+    if (!file) {
+        file.close();
+
+        std::error_code cleanupError;
+
+        std::filesystem::remove(
+            temporaryPath,
+            cleanupError
+        );
+
+        return false;
+    }
+
+    file.close();
+
+    if (file.fail()) {
+
+        std::error_code cleanupError;
+
+        std::filesystem::remove(
+            temporaryPath,
+            cleanupError
+        );
+
+        return false;
+    }
+
+    // Step 5: Replace the previous state file.
+#ifdef _WIN32
+
+    bool replaced = MoveFileExW(
+        temporaryPath.c_str(),
+        destinationPath.c_str(),
+        MOVEFILE_REPLACE_EXISTING |
+        MOVEFILE_WRITE_THROUGH
+    ) != 0;
+
+#else
+
+    std::error_code renameError;
+
+    std::filesystem::rename(
+        temporaryPath,
+        destinationPath,
+        renameError
+    );
+
+    bool replaced = !renameError;
+
+#endif
+
+    // Step 6: Clean up if replacement fails.
+    if (!replaced) {
+
+        std::error_code cleanupError;
+
+        std::filesystem::remove(
+            temporaryPath,
+            cleanupError
+        );
+
+        return false;
+    }
+
+    return true;
+}
+
+// Load Raft state from disk.
+bool RaftStorage::load(
+    PersistentRaftState& state
+) const {
+
+    if (filename.empty()) {
+        return false;
+    }
+
+    std::ifstream file(
+        filename,
+        std::ios::in | std::ios::binary
+    );
+
+    if (!file.is_open()) {
+        return false;
+    }
+
+    std::string magic;
+    int version = 0;
+
+    PersistentRaftState loadedState;
+
+    std::uint64_t entryCount = 0;
+
+    // Step 1: Read file header and metadata.
+    if (!(file >> magic
+               >> version
+               >> loadedState.currentTerm
+               >> loadedState.votedFor
+               >> entryCount)) {
+        return false;
+    }
+
+    if (magic != "RAFTKV_STATE" ||
+        version != 1 ||
+        loadedState.votedFor < -1 ||
+        entryCount >
+            std::numeric_limits<std::size_t>::max()) {
+        return false;
+    }
+
+    // Step 2: Reserve space for log entries.
+    loadedState.logEntries.reserve(
+        static_cast<std::size_t>(entryCount)
+    );
+
+    // Step 3: Read every log entry.
+    for (std::uint64_t i = 0; i < entryCount; i++) {
+
+        LogEntry entry{};
+
+        std::string operation;
+
+        if (!(file >> entry.index
+                   >> entry.term
+                   >> operation
+                   >> std::quoted(entry.key)
+                   >> std::quoted(entry.value))) {
+            return false;
+        }
+
+        if (operation == "PUT") {
+
+            entry.operation = LogOperation::PUT;
+
+        } else if (operation == "DELETE") {
+
+            entry.operation = LogOperation::DELETE;
+
+        } else {
+
+            return false;
+        }
+
+        loadedState.logEntries.push_back(entry);
+    }
+
+    // Step 4: Reject unexpected extra data.
+    file >> std::ws;
+
+    if (!file.eof() || file.bad()) {
+        return false;
+    }
+
+    // Step 5: Validate recovered state.
+    if (!isValidState(loadedState)) {
+        return false;
+    }
+
+    // Step 6: Update caller state only after
+    // successful loading and validation.
+    state = std::move(loadedState);
+
+    return true;
+}

@@ -64,3 +64,12 @@ add_executable(simulated_network_tests
 )
 
 target_include_directories(simulated_network_tests PRIVATE include)
+
+# Raft persistent storage testing application
+add_executable(raft_storage_tests
+    tests/raft_storage_test.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_storage_tests PRIVATE include)
+
