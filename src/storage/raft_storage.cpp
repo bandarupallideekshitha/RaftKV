@@ -31,6 +31,12 @@ bool isValidState(const PersistentRaftState& state) {
         return false;
     }
 
+    // The committed index cannot exceed the available log.
+    if (state.commitIndex >
+        static_cast<std::uint64_t>(state.logEntries.size())) {
+        return false;
+    }
+
     std::uint64_t expectedIndex = 1;
     std::uint64_t previousTerm = 0;
 
@@ -93,11 +99,12 @@ bool RaftStorage::save(
         return false;
     }
 
-    // Step 2: Write file format and metadata.
-    file << "RAFTKV_STATE 1\n";
+    // Step 2: Write version 2 file format and metadata.
+    file << "RAFTKV_STATE 2\n";
 
     file << state.currentTerm << " "
          << state.votedFor << " "
+         << state.commitIndex << " "
          << state.logEntries.size() << "\n";
 
     // Step 3: Write all log entries.
@@ -210,29 +217,52 @@ bool RaftStorage::load(
 
     std::uint64_t entryCount = 0;
 
-    // Step 1: Read file header and metadata.
-    if (!(file >> magic
-               >> version
-               >> loadedState.currentTerm
-               >> loadedState.votedFor
-               >> entryCount)) {
+    // Step 1: Read file header.
+    if (!(file >> magic >> version)) {
         return false;
     }
 
     if (magic != "RAFTKV_STATE" ||
-        version != 1 ||
-        loadedState.votedFor < -1 ||
+        (version != 1 && version != 2)) {
+        return false;
+    }
+
+    // Step 2: Read metadata.
+    if (!(file >> loadedState.currentTerm
+              >> loadedState.votedFor)) {
+        return false;
+    }
+
+    if (version == 1) {
+
+        // Version 1 did not store commitIndex.
+        loadedState.commitIndex = 0;
+
+        if (!(file >> entryCount)) {
+            return false;
+        }
+
+    } else {
+
+        // Version 2 stores commitIndex.
+        if (!(file >> loadedState.commitIndex
+                  >> entryCount)) {
+            return false;
+        }
+    }
+
+    if (loadedState.votedFor < -1 ||
         entryCount >
             std::numeric_limits<std::size_t>::max()) {
         return false;
     }
 
-    // Step 2: Reserve space for log entries.
+    // Step 3: Reserve space for log entries.
     loadedState.logEntries.reserve(
         static_cast<std::size_t>(entryCount)
     );
 
-    // Step 3: Read every log entry.
+    // Step 4: Read every log entry.
     for (std::uint64_t i = 0; i < entryCount; i++) {
 
         LogEntry entry{};
@@ -263,19 +293,19 @@ bool RaftStorage::load(
         loadedState.logEntries.push_back(entry);
     }
 
-    // Step 4: Reject unexpected extra data.
+    // Step 5: Reject unexpected extra data.
     file >> std::ws;
 
     if (!file.eof() || file.bad()) {
         return false;
     }
 
-    // Step 5: Validate recovered state.
+    // Step 6: Validate recovered state.
     if (!isValidState(loadedState)) {
         return false;
     }
 
-    // Step 6: Update caller state only after
+    // Step 7: Update caller state only after
     // successful loading and validation.
     state = std::move(loadedState);
 

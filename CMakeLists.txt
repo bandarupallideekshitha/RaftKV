@@ -1,7 +1,5 @@
 
 
-
-
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -14,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_executable(raftkv
     src/core/main.cpp
     src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
     src/raft/raft_node.cpp
     src/raft/raft_cluster.cpp
     src/network/simulated_network.cpp
@@ -42,6 +41,7 @@ add_executable(raft_node_tests
     tests/raft_node_test.cpp
     src/raft/raft_node.cpp
     src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
 )
 
 target_include_directories(raft_node_tests PRIVATE include)
@@ -53,6 +53,7 @@ add_executable(raft_cluster_tests
     src/raft/raft_node.cpp
     src/network/simulated_network.cpp
     src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
 )
 
 target_include_directories(raft_cluster_tests PRIVATE include)
@@ -73,3 +74,12 @@ add_executable(raft_storage_tests
 
 target_include_directories(raft_storage_tests PRIVATE include)
 
+# Raft node persistence integration tests
+add_executable(raft_node_persistence_tests
+    tests/raft_node_persistence_test.cpp
+    src/raft/raft_node.cpp
+    src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_node_persistence_tests PRIVATE include)

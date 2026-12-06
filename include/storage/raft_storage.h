@@ -12,6 +12,10 @@
 struct PersistentRaftState {
     std::uint64_t currentTerm = 0;
     int votedFor = -1;
+
+    // Highest log index known to be committed.
+    std::uint64_t commitIndex = 0;
+
     std::vector<LogEntry> logEntries;
 };
 

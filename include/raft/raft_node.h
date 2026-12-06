@@ -10,6 +10,7 @@
 #include "raft/log_entry.h"
 #include "network/raft_message.h"
 #include "storage/key_value_store.h"
+#include "storage/raft_storage.h"
 
 enum class NodeState {
     FOLLOWER,
@@ -40,11 +41,24 @@ private:
     // Each node maintains its own state machine.
     KeyValueStore stateMachine;
 
+    // Persistent storage for this node.
+    std::string persistenceFile;
+    RaftStorage raftStorage;
+
+    // Save current term, vote and log to disk.
+    bool persistState() const;
+
+    // Restore previously saved Raft state.
+    void restorePersistentState();
+
     // Apply entries that are committed but not yet applied.
     void applyCommittedEntries();
 
 public:
-    explicit RaftNode(int id);
+    explicit RaftNode(
+        int id,
+        const std::string& persistenceFile = ""
+    );
 
     int getNodeId() const;
     NodeState getState() const;
