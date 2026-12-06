@@ -2,6 +2,7 @@
 #include "network/tcp_network.h"
 
 #include <stdexcept>
+#include <iostream>
 
 // Maximum accepted message size: 10 MB.
 static constexpr std::uint32_t MAX_MESSAGE_SIZE =
@@ -10,6 +11,22 @@ static constexpr std::uint32_t MAX_MESSAGE_SIZE =
 // Outgoing TCP timeout settings.
 static constexpr int CONNECT_TIMEOUT_MS = 1000;
 static constexpr int SEND_TIMEOUT_MS = 1000;
+
+// Print Windows socket errors.
+static void printSocketError(
+    const char* operation,
+    int destinationPort,
+    int errorCode
+) {
+    std::cerr
+        << "[TCP DEBUG] "
+        << operation
+        << " failed. Destination port: "
+        << destinationPort
+        << ", Windows error code: "
+        << errorCode
+        << std::endl;
+}
 
 // Send all bytes, even if send() transmits only part.
 static bool sendAll(
@@ -20,6 +37,7 @@ static bool sendAll(
     int totalSent = 0;
 
     while (totalSent < length) {
+
         int sent = send(
             socketHandle,
             data + totalSent,
@@ -27,7 +45,22 @@ static bool sendAll(
             0
         );
 
-        if (sent == SOCKET_ERROR || sent == 0) {
+        if (sent == SOCKET_ERROR) {
+
+            std::cerr
+                << "[TCP DEBUG] send() failed. Windows error: "
+                << WSAGetLastError()
+                << std::endl;
+
+            return false;
+        }
+
+        if (sent == 0) {
+
+            std::cerr
+                << "[TCP DEBUG] Connection closed during send."
+                << std::endl;
+
             return false;
         }
 
@@ -46,6 +79,7 @@ static bool receiveAll(
     int totalReceived = 0;
 
     while (totalReceived < length) {
+
         int received = recv(
             socketHandle,
             data + totalReceived,
@@ -73,6 +107,7 @@ static bool receiveAllWithTimeout(
     int totalReceived = 0;
 
     while (totalReceived < length) {
+
         fd_set readSet;
         FD_ZERO(&readSet);
         FD_SET(socketHandle, &readSet);
@@ -146,6 +181,7 @@ TcpNetwork::~TcpNetwork() {
 
 // Start TCP server.
 bool TcpNetwork::start() {
+
     if (running) {
         return true;
     }
@@ -157,6 +193,13 @@ bool TcpNetwork::start() {
     );
 
     if (serverSocket == INVALID_SOCKET) {
+
+        printSocketError(
+            "Server socket creation",
+            port,
+            WSAGetLastError()
+        );
+
         return false;
     }
 
@@ -174,27 +217,46 @@ bool TcpNetwork::start() {
             sizeof(serverAddress)
         ) == SOCKET_ERROR) {
 
+        printSocketError(
+            "Server bind",
+            port,
+            WSAGetLastError()
+        );
+
         closesocket(serverSocket);
         serverSocket = INVALID_SOCKET;
+
         return false;
     }
 
     if (listen(serverSocket, SOMAXCONN) == SOCKET_ERROR) {
+
+        printSocketError(
+            "Server listen",
+            port,
+            WSAGetLastError()
+        );
+
         closesocket(serverSocket);
         serverSocket = INVALID_SOCKET;
+
         return false;
     }
 
     running = true;
+
     return true;
 }
 
 // Stop TCP server.
 void TcpNetwork::stop() {
+
     running = false;
 
     if (serverSocket != INVALID_SOCKET) {
+
         closesocket(serverSocket);
+
         serverSocket = INVALID_SOCKET;
     }
 }
@@ -211,6 +273,7 @@ bool TcpNetwork::sendMessage(
     int destinationPort,
     const std::vector<char>& message
 ) {
+
     if (destinationPort <= 0 || destinationPort > 65535) {
         return false;
     }
@@ -227,12 +290,22 @@ bool TcpNetwork::sendMessage(
     );
 
     if (clientSocket == INVALID_SOCKET) {
+
+        printSocketError(
+            "Client socket creation",
+            destinationPort,
+            WSAGetLastError()
+        );
+
         return false;
     }
 
     auto closeClient = [&clientSocket]() {
+
         if (clientSocket != INVALID_SOCKET) {
+
             closesocket(clientSocket);
+
             clientSocket = INVALID_SOCKET;
         }
     };
@@ -240,6 +313,7 @@ bool TcpNetwork::sendMessage(
     sockaddr_in destination{};
 
     destination.sin_family = AF_INET;
+
     destination.sin_port = htons(
         static_cast<u_short>(destinationPort)
     );
@@ -250,7 +324,14 @@ bool TcpNetwork::sendMessage(
             &destination.sin_addr
         ) != 1) {
 
+        printSocketError(
+            "Invalid destination IP address",
+            destinationPort,
+            WSAGetLastError()
+        );
+
         closeClient();
+
         return false;
     }
 
@@ -263,7 +344,14 @@ bool TcpNetwork::sendMessage(
             &nonBlocking
         ) == SOCKET_ERROR) {
 
+        printSocketError(
+            "Enable non-blocking mode",
+            destinationPort,
+            WSAGetLastError()
+        );
+
         closeClient();
+
         return false;
     }
 
@@ -274,18 +362,27 @@ bool TcpNetwork::sendMessage(
     );
 
     if (connectResult == SOCKET_ERROR) {
+
         int error = WSAGetLastError();
 
         if (error != WSAEWOULDBLOCK &&
             error != WSAEINPROGRESS &&
             error != WSAEALREADY) {
 
+            printSocketError(
+                "TCP connect",
+                destinationPort,
+                error
+            );
+
             closeClient();
+
             return false;
         }
 
         // Wait for the connection to complete.
         fd_set writeSet;
+
         FD_ZERO(&writeSet);
         FD_SET(clientSocket, &writeSet);
 
@@ -305,13 +402,34 @@ bool TcpNetwork::sendMessage(
             &connectTimeout
         );
 
-        if (ready <= 0) {
+        if (ready == 0) {
+
+            std::cerr
+                << "[TCP DEBUG] Connection timed out. Port: "
+                << destinationPort
+                << std::endl;
+
             closeClient();
+
+            return false;
+        }
+
+        if (ready == SOCKET_ERROR) {
+
+            printSocketError(
+                "Connection select",
+                destinationPort,
+                WSAGetLastError()
+            );
+
+            closeClient();
+
             return false;
         }
 
         // Check whether the connection actually succeeded.
         int socketError = 0;
+
         int socketErrorLength = sizeof(socketError);
 
         if (getsockopt(
@@ -320,10 +438,29 @@ bool TcpNetwork::sendMessage(
                 SO_ERROR,
                 reinterpret_cast<char*>(&socketError),
                 &socketErrorLength
-            ) == SOCKET_ERROR ||
-            socketError != 0) {
+            ) == SOCKET_ERROR) {
+
+            printSocketError(
+                "Check connection result",
+                destinationPort,
+                WSAGetLastError()
+            );
 
             closeClient();
+
+            return false;
+        }
+
+        if (socketError != 0) {
+
+            printSocketError(
+                "Connection establishment",
+                destinationPort,
+                socketError
+            );
+
+            closeClient();
+
             return false;
         }
     }
@@ -337,7 +474,14 @@ bool TcpNetwork::sendMessage(
             &nonBlocking
         ) == SOCKET_ERROR) {
 
+        printSocketError(
+            "Restore blocking mode",
+            destinationPort,
+            WSAGetLastError()
+        );
+
         closeClient();
+
         return false;
     }
 
@@ -352,7 +496,14 @@ bool TcpNetwork::sendMessage(
             sizeof(sendTimeout)
         ) == SOCKET_ERROR) {
 
+        printSocketError(
+            "Configure send timeout",
+            destinationPort,
+            WSAGetLastError()
+        );
+
         closeClient();
+
         return false;
     }
 
@@ -368,6 +519,7 @@ bool TcpNetwork::sendMessage(
 
     // Send message contents.
     if (success) {
+
         success = sendAll(
             clientSocket,
             message.data(),
@@ -375,7 +527,17 @@ bool TcpNetwork::sendMessage(
         );
     }
 
+    if (!success) {
+
+        std::cerr
+            << "[TCP DEBUG] Message transmission failed. "
+            << "Destination port: "
+            << destinationPort
+            << std::endl;
+    }
+
     shutdown(clientSocket, SD_BOTH);
+
     closeClient();
 
     return success;
@@ -385,6 +547,7 @@ bool TcpNetwork::sendMessage(
 bool TcpNetwork::receiveMessage(
     std::vector<char>& message
 ) {
+
     message.clear();
 
     if (!running || serverSocket == INVALID_SOCKET) {
@@ -410,7 +573,9 @@ bool TcpNetwork::receiveMessage(
     );
 
     if (!success) {
+
         closesocket(clientSocket);
+
         return false;
     }
 
@@ -420,6 +585,7 @@ bool TcpNetwork::receiveMessage(
         messageLength > MAX_MESSAGE_SIZE) {
 
         closesocket(clientSocket);
+
         return false;
     }
 
@@ -432,10 +598,13 @@ bool TcpNetwork::receiveMessage(
     );
 
     shutdown(clientSocket, SD_BOTH);
+
     closesocket(clientSocket);
 
     if (!success) {
+
         message.clear();
+
         return false;
     }
 
@@ -455,23 +624,17 @@ bool TcpNetwork::receiveMessage(
         return false;
     }
 
-    // Wait for an incoming connection.
     fd_set readSet;
     FD_ZERO(&readSet);
     FD_SET(serverSocket, &readSet);
 
     timeval timeout{};
-
     timeout.tv_sec = timeoutMilliseconds / 1000;
     timeout.tv_usec =
         (timeoutMilliseconds % 1000) * 1000;
 
     int ready = select(
-        0,
-        &readSet,
-        nullptr,
-        nullptr,
-        &timeout
+        0, &readSet, nullptr, nullptr, &timeout
     );
 
     if (ready <= 0) {
@@ -479,16 +642,18 @@ bool TcpNetwork::receiveMessage(
     }
 
     SOCKET clientSocket = accept(
-        serverSocket,
-        nullptr,
-        nullptr
+        serverSocket, nullptr, nullptr
     );
 
     if (clientSocket == INVALID_SOCKET) {
+        std::cout << "[TCP DEBUG] Accept failed on port "
+                  << port << std::endl;
         return false;
     }
 
-    // Read the four-byte message length with a timeout.
+    std::cout << "[TCP DEBUG] Accepted connection on port "
+              << port << std::endl;
+
     std::uint32_t networkLength = 0;
 
     bool success = receiveAllWithTimeout(
@@ -499,6 +664,8 @@ bool TcpNetwork::receiveMessage(
     );
 
     if (!success) {
+        std::cout << "[TCP DEBUG] Message header receive failed on port "
+                  << port << std::endl;
         closesocket(clientSocket);
         return false;
     }
@@ -507,12 +674,12 @@ bool TcpNetwork::receiveMessage(
 
     if (messageLength == 0 ||
         messageLength > MAX_MESSAGE_SIZE) {
-
+        std::cout << "[TCP DEBUG] Invalid message length on port "
+                  << port << ": " << messageLength << std::endl;
         closesocket(clientSocket);
         return false;
     }
 
-    // Read the actual message with a timeout.
     message.resize(messageLength);
 
     success = receiveAllWithTimeout(
@@ -526,9 +693,14 @@ bool TcpNetwork::receiveMessage(
     closesocket(clientSocket);
 
     if (!success) {
+        std::cout << "[TCP DEBUG] Message payload receive failed on port "
+                  << port << std::endl;
         message.clear();
         return false;
     }
+
+    std::cout << "[TCP DEBUG] Complete message received on port "
+              << port << std::endl;
 
     return true;
 }
@@ -542,6 +714,7 @@ static bool sendTypedMessage(
     const Message& message,
     int localNodeId
 ) {
+
     if (message.from != localNodeId) {
         return false;
     }
@@ -567,6 +740,7 @@ static bool receiveTypedMessage(
     Message& message,
     int localNodeId
 ) {
+
     std::vector<char> data;
 
     if (!network.receiveMessage(data)) {
@@ -579,6 +753,7 @@ static bool receiveTypedMessage(
             data,
             receivedMessage
         )) {
+
         return false;
     }
 
@@ -587,6 +762,7 @@ static bool receiveTypedMessage(
     }
 
     message = receivedMessage;
+
     return true;
 }
 

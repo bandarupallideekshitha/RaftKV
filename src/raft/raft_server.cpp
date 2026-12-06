@@ -419,13 +419,29 @@ bool RaftServer::sendMessage(
 
         if (peer.nodeId == destinationNodeId) {
 
-            return network.sendMessage(
+            bool success = network.sendMessage(
                 peer.host,
                 peer.port,
                 message
             );
+
+            if (!success) {
+                std::cout
+                    << "[Node " << nodeId
+                    << "] TCP SEND FAILED to Node "
+                    << destinationNodeId
+                    << std::endl;
+            }
+
+            return success;
         }
     }
+
+    std::cout
+        << "[Node " << nodeId
+        << "] UNKNOWN PEER: "
+        << destinationNodeId
+        << std::endl;
 
     return false;
 }
@@ -996,8 +1012,6 @@ void RaftServer::processTimers() {
                 pendingSentIndex.erase(peer.nodeId);
                 replicationDeadline.erase(peer.nodeId);
 
-                // IMPORTANT:
-                // Do not wait another 500 ms after a timeout.
                 // The next heartbeat will retry this request.
                 retryDeadline.erase(peer.nodeId);
             }
@@ -1031,11 +1045,45 @@ void RaftServer::processTimers() {
 // Run the Raft server loop.
 void RaftServer::run() {
 
+    auto nextStatusPrint =
+        std::chrono::steady_clock::now() +
+        std::chrono::seconds(3);
+
     while (running) {
 
         processIncomingMessages();
 
         processTimers();
+
+        auto now = std::chrono::steady_clock::now();
+
+        if (now >= nextStatusPrint) {
+
+            const char* role = "UNKNOWN";
+
+            switch (node.getState()) {
+                case NodeState::FOLLOWER:
+                    role = "FOLLOWER";
+                    break;
+
+                case NodeState::CANDIDATE:
+                    role = "CANDIDATE";
+                    break;
+
+                case NodeState::LEADER:
+                    role = "LEADER";
+                    break;
+            }
+
+            std::cout
+                << "[Node " << nodeId
+                << "] STATUS: " << role
+                << " | Term: " << node.getCurrentTerm()
+                << std::endl;
+
+            nextStatusPrint =
+                now + std::chrono::seconds(3);
+        }
 
         std::this_thread::sleep_for(
             std::chrono::milliseconds(10)
