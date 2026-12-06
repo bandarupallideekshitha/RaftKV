@@ -62,19 +62,55 @@ int main() {
 
     std::vector<char> receivedMessage;
 
+    // Test 1: Receiving with no incoming connection
+    // should return after the timeout.
+    auto timeoutStart = std::chrono::steady_clock::now();
+
+    bool timeoutResult = server.receiveMessage(
+        receivedMessage,
+        200
+    );
+
+    auto timeoutEnd = std::chrono::steady_clock::now();
+
+    auto elapsedMilliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            timeoutEnd - timeoutStart
+        ).count();
+
+    check(
+        "Receive returns false when connection times out",
+        !timeoutResult
+    );
+
+    check(
+        "Receive timeout waits approximately the requested duration",
+        elapsedMilliseconds >= 150 &&
+        elapsedMilliseconds < 2000
+    );
+
+    // Test 2: Negative timeout should be rejected.
+    check(
+        "Reject negative receive timeout",
+        !server.receiveMessage(receivedMessage, -1)
+    );
+
+    // Test 3: Receive a message using the timeout-aware function.
     bool received = false;
 
-    // Receive in a separate thread because accept() blocks.
     std::thread receiver([&]() {
-        received = server.receiveMessage(receivedMessage);
+        received = server.receiveMessage(
+            receivedMessage,
+            3000
+        );
     });
 
-    // Give the receiver thread time to enter accept().
+    // Give the receiver time to wait for a connection.
     std::this_thread::sleep_for(
         std::chrono::milliseconds(100)
     );
 
-    // Send a message to the local server.
+    // Create a client and send a message.
     TcpNetwork client(2, 55002);
 
     bool sent = client.sendMessage(
@@ -92,7 +128,7 @@ int main() {
     receiver.join();
 
     check(
-        "Receive TCP message",
+        "Receive TCP message within timeout",
         received
     );
 

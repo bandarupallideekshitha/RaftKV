@@ -1,3 +1,4 @@
+#
 #include "network/tcp_network.h"
 
 #include <stdexcept>
@@ -41,6 +42,55 @@ static bool receiveAll(
     int totalReceived = 0;
 
     while (totalReceived < length) {
+        int received = recv(
+            socketHandle,
+            data + totalReceived,
+            length - totalReceived,
+            0
+        );
+
+        if (received == SOCKET_ERROR || received == 0) {
+            return false;
+        }
+
+        totalReceived += received;
+    }
+
+    return true;
+}
+
+// Receive data with a timeout for each wait.
+static bool receiveAllWithTimeout(
+    SOCKET socketHandle,
+    char* data,
+    int length,
+    int timeoutMilliseconds
+) {
+    int totalReceived = 0;
+
+    while (totalReceived < length) {
+        fd_set readSet;
+        FD_ZERO(&readSet);
+        FD_SET(socketHandle, &readSet);
+
+        timeval timeout{};
+
+        timeout.tv_sec = timeoutMilliseconds / 1000;
+        timeout.tv_usec =
+            (timeoutMilliseconds % 1000) * 1000;
+
+        int ready = select(
+            0,
+            &readSet,
+            nullptr,
+            nullptr,
+            &timeout
+        );
+
+        if (ready <= 0) {
+            return false;
+        }
+
         int received = recv(
             socketHandle,
             data + totalReceived,
@@ -225,10 +275,12 @@ bool TcpNetwork::sendMessage(
     return success;
 }
 
-// Receive one raw TCP message.
+// Receive one raw TCP message using blocking accept.
 bool TcpNetwork::receiveMessage(
     std::vector<char>& message
 ) {
+    message.clear();
+
     if (!running || serverSocket == INVALID_SOCKET) {
         return false;
     }
@@ -271,6 +323,97 @@ bool TcpNetwork::receiveMessage(
         clientSocket,
         message.data(),
         static_cast<int>(messageLength)
+    );
+
+    shutdown(clientSocket, SD_BOTH);
+    closesocket(clientSocket);
+
+    if (!success) {
+        message.clear();
+        return false;
+    }
+
+    return true;
+}
+
+// Receive one raw TCP message with a timeout.
+bool TcpNetwork::receiveMessage(
+    std::vector<char>& message,
+    int timeoutMilliseconds
+) {
+    message.clear();
+
+    if (!running ||
+        serverSocket == INVALID_SOCKET ||
+        timeoutMilliseconds < 0) {
+        return false;
+    }
+
+    // Wait for an incoming connection.
+    fd_set readSet;
+    FD_ZERO(&readSet);
+    FD_SET(serverSocket, &readSet);
+
+    timeval timeout{};
+
+    timeout.tv_sec = timeoutMilliseconds / 1000;
+    timeout.tv_usec =
+        (timeoutMilliseconds % 1000) * 1000;
+
+    int ready = select(
+        0,
+        &readSet,
+        nullptr,
+        nullptr,
+        &timeout
+    );
+
+    if (ready <= 0) {
+        return false;
+    }
+
+    SOCKET clientSocket = accept(
+        serverSocket,
+        nullptr,
+        nullptr
+    );
+
+    if (clientSocket == INVALID_SOCKET) {
+        return false;
+    }
+
+    // Read the four-byte message length with a timeout.
+    std::uint32_t networkLength = 0;
+
+    bool success = receiveAllWithTimeout(
+        clientSocket,
+        reinterpret_cast<char*>(&networkLength),
+        sizeof(networkLength),
+        timeoutMilliseconds
+    );
+
+    if (!success) {
+        closesocket(clientSocket);
+        return false;
+    }
+
+    std::uint32_t messageLength = ntohl(networkLength);
+
+    if (messageLength == 0 ||
+        messageLength > MAX_MESSAGE_SIZE) {
+
+        closesocket(clientSocket);
+        return false;
+    }
+
+    // Read the actual message with a timeout.
+    message.resize(messageLength);
+
+    success = receiveAllWithTimeout(
+        clientSocket,
+        message.data(),
+        static_cast<int>(messageLength),
+        timeoutMilliseconds
     );
 
     shutdown(clientSocket, SD_BOTH);

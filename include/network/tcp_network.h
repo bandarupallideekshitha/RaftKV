@@ -1,3 +1,4 @@
+
 #ifndef TCP_NETWORK_H
 #define TCP_NETWORK_H
 
@@ -39,7 +40,14 @@ public:
         const std::vector<char>& message
     );
 
+    // Existing blocking receive function.
     bool receiveMessage(std::vector<char>& message);
+
+    // New receive function with a timeout.
+    bool receiveMessage(
+        std::vector<char>& message,
+        int timeoutMilliseconds
+    );
 
     bool sendMessage(
         const std::string& host,
