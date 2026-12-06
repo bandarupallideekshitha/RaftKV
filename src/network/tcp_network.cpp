@@ -1,4 +1,4 @@
-#
+
 #include "network/tcp_network.h"
 
 #include <stdexcept>
@@ -6,6 +6,10 @@
 // Maximum accepted message size: 10 MB.
 static constexpr std::uint32_t MAX_MESSAGE_SIZE =
     10 * 1024 * 1024;
+
+// Outgoing TCP timeout settings.
+static constexpr int CONNECT_TIMEOUT_MS = 1000;
+static constexpr int SEND_TIMEOUT_MS = 1000;
 
 // Send all bytes, even if send() transmits only part.
 static bool sendAll(
@@ -187,12 +191,12 @@ bool TcpNetwork::start() {
 
 // Stop TCP server.
 void TcpNetwork::stop() {
+    running = false;
+
     if (serverSocket != INVALID_SOCKET) {
         closesocket(serverSocket);
         serverSocket = INVALID_SOCKET;
     }
-
-    running = false;
 }
 
 // Check server status.
@@ -201,6 +205,7 @@ bool TcpNetwork::isRunning() const {
 }
 
 // Send raw TCP message with a four-byte length prefix.
+// Connection establishment and sending have timeouts.
 bool TcpNetwork::sendMessage(
     const std::string& host,
     int destinationPort,
@@ -225,6 +230,13 @@ bool TcpNetwork::sendMessage(
         return false;
     }
 
+    auto closeClient = [&clientSocket]() {
+        if (clientSocket != INVALID_SOCKET) {
+            closesocket(clientSocket);
+            clientSocket = INVALID_SOCKET;
+        }
+    };
+
     sockaddr_in destination{};
 
     destination.sin_family = AF_INET;
@@ -238,20 +250,113 @@ bool TcpNetwork::sendMessage(
             &destination.sin_addr
         ) != 1) {
 
-        closesocket(clientSocket);
+        closeClient();
         return false;
     }
 
-    if (connect(
+    // Enable non-blocking mode for connection establishment.
+    u_long nonBlocking = 1;
+
+    if (ioctlsocket(
             clientSocket,
-            reinterpret_cast<sockaddr*>(&destination),
-            sizeof(destination)
+            FIONBIO,
+            &nonBlocking
         ) == SOCKET_ERROR) {
 
-        closesocket(clientSocket);
+        closeClient();
         return false;
     }
 
+    int connectResult = connect(
+        clientSocket,
+        reinterpret_cast<sockaddr*>(&destination),
+        sizeof(destination)
+    );
+
+    if (connectResult == SOCKET_ERROR) {
+        int error = WSAGetLastError();
+
+        if (error != WSAEWOULDBLOCK &&
+            error != WSAEINPROGRESS &&
+            error != WSAEALREADY) {
+
+            closeClient();
+            return false;
+        }
+
+        // Wait for the connection to complete.
+        fd_set writeSet;
+        FD_ZERO(&writeSet);
+        FD_SET(clientSocket, &writeSet);
+
+        timeval connectTimeout{};
+
+        connectTimeout.tv_sec =
+            CONNECT_TIMEOUT_MS / 1000;
+
+        connectTimeout.tv_usec =
+            (CONNECT_TIMEOUT_MS % 1000) * 1000;
+
+        int ready = select(
+            0,
+            nullptr,
+            &writeSet,
+            nullptr,
+            &connectTimeout
+        );
+
+        if (ready <= 0) {
+            closeClient();
+            return false;
+        }
+
+        // Check whether the connection actually succeeded.
+        int socketError = 0;
+        int socketErrorLength = sizeof(socketError);
+
+        if (getsockopt(
+                clientSocket,
+                SOL_SOCKET,
+                SO_ERROR,
+                reinterpret_cast<char*>(&socketError),
+                &socketErrorLength
+            ) == SOCKET_ERROR ||
+            socketError != 0) {
+
+            closeClient();
+            return false;
+        }
+    }
+
+    // Restore blocking mode.
+    nonBlocking = 0;
+
+    if (ioctlsocket(
+            clientSocket,
+            FIONBIO,
+            &nonBlocking
+        ) == SOCKET_ERROR) {
+
+        closeClient();
+        return false;
+    }
+
+    // Configure the send timeout.
+    DWORD sendTimeout = SEND_TIMEOUT_MS;
+
+    if (setsockopt(
+            clientSocket,
+            SOL_SOCKET,
+            SO_SNDTIMEO,
+            reinterpret_cast<const char*>(&sendTimeout),
+            sizeof(sendTimeout)
+        ) == SOCKET_ERROR) {
+
+        closeClient();
+        return false;
+    }
+
+    // Send message length.
     std::uint32_t messageLength =
         htonl(static_cast<std::uint32_t>(message.size()));
 
@@ -261,6 +366,7 @@ bool TcpNetwork::sendMessage(
         sizeof(messageLength)
     );
 
+    // Send message contents.
     if (success) {
         success = sendAll(
             clientSocket,
@@ -270,7 +376,7 @@ bool TcpNetwork::sendMessage(
     }
 
     shutdown(clientSocket, SD_BOTH);
-    closesocket(clientSocket);
+    closeClient();
 
     return success;
 }
