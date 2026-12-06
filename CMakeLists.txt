@@ -105,3 +105,27 @@ add_executable(raft_full_cluster_recovery_tests
 )
 
 target_include_directories(raft_full_cluster_recovery_tests PRIVATE include)
+# TCP network tests
+add_executable(tcp_network_tests
+    tests/tcp_network_test.cpp
+    src/network/tcp_network.cpp
+    src/network/message_serializer.cpp
+)
+target_include_directories(tcp_network_tests PRIVATE include)
+target_link_libraries(tcp_network_tests PRIVATE ws2_32)
+
+# Raft message serialization tests
+add_executable(message_serializer_tests
+    tests/message_serializer_test.cpp
+    src/network/message_serializer.cpp
+)
+target_include_directories(message_serializer_tests PRIVATE include)
+
+# TCP Raft message communication tests
+add_executable(tcp_message_tests
+    tests/tcp_message_test.cpp
+    src/network/tcp_network.cpp
+    src/network/message_serializer.cpp
+)
+target_include_directories(tcp_message_tests PRIVATE include)
+target_link_libraries(tcp_message_tests PRIVATE ws2_32)
