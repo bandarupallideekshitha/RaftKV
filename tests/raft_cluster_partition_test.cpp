@@ -139,6 +139,16 @@ int main() {
 
         std::string value;
 
+        bool initialValueFound =
+            cluster.getNode(0).getValue("shared", value);
+
+        check(
+            "Reconnected node preserves the previously committed value",
+            initialValueFound &&
+            value == "initial_value"
+        );
+
+        value.clear();
         bool majorityValueFound =
             cluster.getNode(0).getValue("majority_value", value);
 
