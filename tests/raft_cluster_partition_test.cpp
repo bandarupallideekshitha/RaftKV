@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -19,6 +20,32 @@ int main() {
         }
     };
 
+    // Compare every Raft log entry, including its complete contents.
+    auto logsMatch = [](
+        const RaftNode& first,
+        const RaftNode& second
+    ) {
+        const auto& firstLog = first.getLogEntries();
+        const auto& secondLog = second.getLogEntries();
+
+        if (firstLog.size() != secondLog.size()) {
+            return false;
+        }
+
+        for (std::size_t i = 0; i < firstLog.size(); ++i) {
+            if (
+                firstLog[i].index != secondLog[i].index ||
+                firstLog[i].term != secondLog[i].term ||
+                firstLog[i].operation != secondLog[i].operation ||
+                firstLog[i].key != secondLog[i].key ||
+                firstLog[i].value != secondLog[i].value
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    };
     std::cout << "===== RaftKV Network Partition Tests =====\n\n";
 
     const std::filesystem::path testDirectory =
@@ -137,6 +164,15 @@ int main() {
                 cluster.getNode(1).getCommitIndex()
         );
 
+        check(
+            "Reconnected node has identical log entries to the new leader",
+            logsMatch(cluster.getNode(0), cluster.getNode(1))
+        );
+
+        check(
+            "Other majority node has identical log entries to the new leader",
+            logsMatch(cluster.getNode(2), cluster.getNode(1))
+        );
         std::string value;
 
         bool initialValueFound =
