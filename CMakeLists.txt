@@ -213,6 +213,13 @@ add_executable(raft_server_client_dedup_tests
 
 target_link_libraries(raft_server_client_dedup_tests PRIVATE raft_server)
 
+# Pending client request deduplication integration tests
+add_executable(raft_server_pending_dedup_tests
+    tests/raft_server_pending_dedup_test.cpp
+)
+
+target_link_libraries(raft_server_pending_dedup_tests PRIVATE raft_server)
+
 # RaftKV command-line client
 add_executable(raftkv_client
     src/client/client_main.cpp
@@ -244,6 +251,7 @@ set(RAFTKV_TEST_TARGETS
     client_serializer_tests
     client_network_tests
     raft_server_client_dedup_tests
+    raft_server_pending_dedup_tests
 )
 
 foreach(test_target IN LISTS RAFTKV_TEST_TARGETS)

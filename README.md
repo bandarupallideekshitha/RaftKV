@@ -207,7 +207,7 @@ The client communicates with the selected node and can redirect requests to the 
 
 ## Automated Testing
 
-RaftKV includes 16 registered automated test suites covering:
+RaftKV includes 18 registered automated test suites covering:
 
 - Key-value storage
 - Raft node behavior
@@ -222,6 +222,8 @@ RaftKV includes 16 registered automated test suites covering:
 - TCP message handling
 - Client serialization
 - Client networking
+- Committed client request deduplication over real TCP
+- Pending client request deduplication during quorum loss and restoration
 - Network partition and recovery
 - Randomized network partition and recovery
 - Randomized node crash and recovery
@@ -248,10 +250,10 @@ ctest --test-dir build --output-on-failure
 
 | Metric | Result |
 |---|---:|
-| Registered test suites | 16 |
-| Passed | 16 |
+| Registered test suites | 18 |
+| Passed | 18 |
 | Failed | 0 |
-| Total time | 3.58 seconds |
+| Total time | 16.38 seconds |
 | Build | Successful |
 
 These results reflect the latest verified development run and should be updated after future changes.
@@ -306,10 +308,10 @@ Both Node 1 and Node 3 contained the following persisted log entry:
 
 ### Latest Automated Test Results
 
-- Registered test suites: 16
-- Passed: 16
+- Registered test suites: 18
+- Passed: 18
 - Failed: 0
-- Total time: 3.58 seconds
+- Total time: 16.38 seconds
 
 These results reflect the latest verified development run and should be updated after future changes.
 
