@@ -246,8 +246,8 @@ ctest --test-dir build --output-on-failure
 
 | Metric | Result |
 |---|---:|
-| Registered test suites | 14 |
-| Passed | 14 |
+| Registered test suites | 15 |
+| Passed | 15 |
 | Failed | 0 |
 | Build | Successful |
 
@@ -303,12 +303,24 @@ Both Node 1 and Node 3 contained the following persisted log entry:
 
 ### Latest Automated Test Results
 
-- Registered test suites: 14
-- Passed: 14
+- Registered test suites: 15
+- Passed: 15
 - Failed: 0
-- Total time: 2.07 seconds
+- Total time: 2.85 seconds
 
-These results reflect the tested configuration. Further fault-injection and extended reliability testing remain future improvements.
+These results reflect the latest verified development run and should be updated after future changes.
+
+### Randomized Partition and Recovery Testing
+
+- 30 deterministic randomized scenarios using seed 20261207
+- 359 checks passed; 0 failed
+- Tested majority availability during simulated network partitions
+- Verified leader replacement when the existing leader becomes isolated
+- Verified that minority-only writes are not committed or applied
+- Verified log convergence and commit-index consistency after reconnection
+- Verified that reconnected nodes apply recovered committed values
+
+These tests use the in-memory simulated network, not real TCP network partitions.
 
 ## Project Status
 

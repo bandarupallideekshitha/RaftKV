@@ -1,4 +1,4 @@
-﻿
+
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -105,6 +105,17 @@ add_executable(raft_cluster_partition_tests
 )
 
 target_include_directories(raft_cluster_partition_tests PRIVATE include)
+# Randomized Raft network partition and recovery tests
+add_executable(raft_cluster_randomized_tests
+    tests/raft_cluster_randomized_test.cpp
+    src/raft/raft_cluster.cpp
+    src/raft/raft_node.cpp
+    src/network/simulated_network.cpp
+    src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_cluster_randomized_tests PRIVATE include)
 
 # Full Raft cluster restart recovery tests
 add_executable(raft_full_cluster_recovery_tests
@@ -205,6 +216,7 @@ set(RAFTKV_TEST_TARGETS
     raft_node_persistence_tests
     raft_cluster_recovery_tests
     raft_cluster_partition_tests
+    raft_cluster_randomized_tests
     raft_full_cluster_recovery_tests
     tcp_network_tests
     message_serializer_tests
