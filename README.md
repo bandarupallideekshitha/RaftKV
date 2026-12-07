@@ -1,4 +1,4 @@
-﻿# RaftKV
+# RaftKV
 
 **A Distributed Key-Value Store Built with C++ and the Raft Consensus Algorithm**
 
@@ -20,28 +20,63 @@ The project explores core distributed-systems concepts through a working impleme
 
 ## Architecture
 
-RaftKV follows a leader-based distributed architecture.
+RaftKV uses a three-node Raft cluster. Each node runs independently and contains its own consensus state, client listener, peer communication layer, state machine, and persistent storage.
 
-```text
-                 RaftKV Client
-                       |
-                 Client Request
-                       |
-              +------------------+
-              |   Raft Leader    |
-              |     Node 1       |
-              +------------------+
-                 /           \
-                /             \
-       TCP Replication     TCP Replication
-              /                 \
-   +----------------+   +----------------+
-   |  Follower      |   |  Follower      |
-   |  Node 2        |   |  Node 3        |
-   +----------------+   +----------------+
-          |                     |
-     Persistent             Persistent
-      Storage                Storage
+### System Architecture
+
+```mermaid
+flowchart TB
+    C["RaftKV CLI Client"]
+
+    subgraph N1["Raft Node 1"]
+        CN1["ClientNetwork"]
+        RS1["RaftServer"]
+        RN1["RaftNode"]
+        TN1["TcpNetwork"]
+        KV1[("KeyValueStore")]
+        ST1[("RaftStorage")]
+        CN1 --> RS1
+        RS1 --> RN1
+        RS1 <--> TN1
+        RN1 --> KV1
+        RN1 <--> ST1
+    end
+
+    subgraph N2["Raft Node 2"]
+        CN2["ClientNetwork"]
+        RS2["RaftServer"]
+        RN2["RaftNode"]
+        TN2["TcpNetwork"]
+        KV2[("KeyValueStore")]
+        ST2[("RaftStorage")]
+        CN2 --> RS2
+        RS2 --> RN2
+        RS2 <--> TN2
+        RN2 --> KV2
+        RN2 <--> ST2
+    end
+
+    subgraph N3["Raft Node 3"]
+        CN3["ClientNetwork"]
+        RS3["RaftServer"]
+        RN3["RaftNode"]
+        TN3["TcpNetwork"]
+        KV3[("KeyValueStore")]
+        ST3[("RaftStorage")]
+        CN3 --> RS3
+        RS3 --> RN3
+        RS3 <--> TN3
+        RN3 --> KV3
+        RN3 <--> ST3
+    end
+
+    C -->|"Client TCP request"| CN1
+    C -.->|"Can connect to another node"| CN2
+    C -.-> CN3
+
+    TN1 <-->|"Raft messages"| TN2
+    TN2 <-->|"Raft messages"| TN3
+    TN1 <-->|"Raft messages"| TN3
 ```
 
 ### Main Components
@@ -104,7 +139,6 @@ git clone https://github.com/bandarupallideekshitha/RaftKV.git
 cd RaftKV
 ```
 
-Replace the placeholder with your actual GitHub repository URL.
 
 ### 2. Configure the project
 
