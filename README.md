@@ -260,6 +260,42 @@ These results reflect the latest verified development run and should be updated 
 - Client request retry and timeout improvements
 - Deployment and containerization support
 
+## Real-Cluster Validation
+
+The three-node RaftKV cluster was tested using real TCP communication between independently running server processes.
+
+### Verified Scenarios
+
+| Scenario | Observed Result |
+|---|---|
+| Three-node leader election | Node 1 elected leader |
+| Client PUT and GET | Successful |
+| Stop Node 1 | Node 3 elected new leader |
+| PUT through Node 3 | Successfully committed by a Raft majority |
+| GET through Node 2 | Correct value returned through Node 3 |
+| Restart Node 1 | Rejoined as follower at term 1434 |
+| Persisted log comparison | Matching entry at index 45 on Nodes 1 and 3 |
+
+### Failover and Recovery Evidence
+
+The write committed after failover:
+
+- Key: `failover_test`
+- Value: `node3_new_leader`
+
+Both Node 1 and Node 3 contained the following persisted log entry:
+
+`45 1434 PUT "failover_test" "node3_new_leader"`
+
+### Latest Automated Test Results
+
+- Registered test suites: 13
+- Passed: 13
+- Failed: 0
+- Total time: 1.93 seconds
+
+These results reflect the tested configuration. Further fault-injection and extended reliability testing remain future improvements.
+
 ## Project Status
 
 RaftKV is an actively developed educational distributed-systems project. Its goal is to explore the engineering challenges involved in building a reliable distributed key-value database.
