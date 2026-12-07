@@ -361,6 +361,8 @@ void RaftServer::processClientRequests() {
         entry.term = node.getCurrentTerm();
         entry.key = incoming.request.key;
         entry.value = incoming.request.value;
+        entry.clientId = incoming.request.clientId;
+        entry.requestId = incoming.request.requestId;
 
         if (incoming.request.operation == ClientOperation::PUT) {
             entry.operation = LogOperation::PUT;
@@ -378,6 +380,81 @@ void RaftServer::processClientRequests() {
             continue;
         }
 
+        // Detect a previously submitted request using its stable identity.
+        for (const LogEntry& existingEntry : node.getLogEntries()) {
+
+            if (existingEntry.clientId != incoming.request.clientId ||
+                existingEntry.requestId != incoming.request.requestId) {
+                continue;
+            }
+
+            // Reusing an identity for different data is invalid.
+            if (existingEntry.operation != entry.operation ||
+                existingEntry.key != entry.key ||
+                existingEntry.value != entry.value) {
+
+                response.status = ClientStatus::INVALID_REQUEST;
+                response.leaderId = nodeId;
+                response.message =
+                    "Client request ID was already used with different data.";
+
+                sendClientResponse(incoming.clientSocket, response);
+                break;
+            }
+
+            // A committed duplicate has already succeeded.
+            if (existingEntry.index <= node.getCommitIndex()) {
+
+                response.status = ClientStatus::SUCCESS;
+                response.leaderId = nodeId;
+                response.message =
+                    "Duplicate request already committed.";
+
+                sendClientResponse(incoming.clientSocket, response);
+                break;
+            }
+
+            // An uncommitted duplicate joins the existing log entry.
+            auto pending = pendingClientWrites.find(existingEntry.index);
+
+            if (pending == pendingClientWrites.end()) {
+
+                PendingClientWrite pendingWrite;
+
+                pending = pendingClientWrites.emplace(
+                    existingEntry.index,
+                    std::move(pendingWrite)
+                ).first;
+            }
+
+            pending->second.waiters.push_back({
+                incoming.clientSocket,
+                incoming.request.requestId
+            });
+
+            // Retry replication of the existing entry.
+            for (const RaftPeer& peer : peers) {
+                sendAppendEntries(peer.nodeId);
+            }
+
+            updateLeaderCommitIndex();
+            break;
+        }
+
+        // Check whether the request was already present before appending.
+        bool duplicateFound = false;
+
+        for (const LogEntry& existingEntry : node.getLogEntries()) {
+            if (existingEntry.clientId == incoming.request.clientId &&
+                existingEntry.requestId == incoming.request.requestId) {
+                duplicateFound = true;
+                break;
+            }
+        }
+
+        if (duplicateFound) {
+            continue;
+        }
         // Persist the new log entry before accepting it.
         if (!node.appendLogEntry(entry)) {
 
@@ -390,12 +467,16 @@ void RaftServer::processClientRequests() {
         }
 
         // Keep the connection open until Raft commits this entry.
+        PendingClientWrite pendingWrite;
+
+        pendingWrite.waiters.push_back({
+            incoming.clientSocket,
+            incoming.request.requestId
+        });
+
         pendingClientWrites.emplace(
             entry.index,
-            PendingClientWrite{
-                incoming.clientSocket,
-                incoming.request.requestId
-            }
+            std::move(pendingWrite)
         );
 
         // Replicate the new entry to all configured peers.
@@ -484,32 +565,31 @@ void RaftServer::failPendingClientWrites(
 ) {
 
     for (const auto& item : pendingClientWrites) {
+        for (const auto& waiter : item.second.waiters) {
 
-        ClientResponse response;
+            ClientResponse response;
 
-        response.requestId = item.second.requestId;
-        response.status = status;
-        response.leaderId = leaderId;
-        response.message = message;
+            response.requestId = waiter.requestId;
+            response.status = status;
+            response.leaderId = leaderId;
+            response.message = message;
 
-        if (leaderId == nodeId) {
-            response.leaderId = nodeId;
-        }
-        else {
-            for (const RaftPeer& peer : peers) {
-                if (peer.nodeId == leaderId) {
-                    response.leaderHost = peer.host;
-                    response.leaderPort =
-                        static_cast<std::uint16_t>(peer.port + 1000);
-                    break;
+            if (leaderId == nodeId) {
+                response.leaderId = nodeId;
+            }
+            else {
+                for (const RaftPeer& peer : peers) {
+                    if (peer.nodeId == leaderId) {
+                        response.leaderHost = peer.host;
+                        response.leaderPort =
+                            static_cast<std::uint16_t>(peer.port + 1000);
+                        break;
+                    }
                 }
             }
-        }
 
-        sendClientResponse(
-            item.second.clientSocket,
-            response
-        );
+            sendClientResponse(waiter.clientSocket, response);
+        }
     }
 
     pendingClientWrites.clear();
@@ -1574,18 +1654,21 @@ void RaftServer::updateLeaderCommitIndex() {
                         continue;
                     }
 
-                    ClientResponse response;
+                    for (const auto& waiter : pending->second.waiters) {
 
-                    response.requestId = pending->second.requestId;
-                    response.status = ClientStatus::SUCCESS;
-                    response.leaderId = nodeId;
-                    response.message =
-                        "Write committed by a Raft majority.";
+                        ClientResponse response;
 
-                    sendClientResponse(
-                        pending->second.clientSocket,
-                        response
-                    );
+                        response.requestId = waiter.requestId;
+                        response.status = ClientStatus::SUCCESS;
+                        response.leaderId = nodeId;
+                        response.message =
+                            "Write committed by a Raft majority.";
+
+                        sendClientResponse(
+                            waiter.clientSocket,
+                            response
+                        );
+                    }
 
                     pending = pendingClientWrites.erase(pending);
                 }

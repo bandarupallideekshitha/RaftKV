@@ -42,9 +42,14 @@ struct IncomingClientRequest {
 };
 
 // Holds a client waiting for its Raft write to be committed.
-struct PendingClientWrite {
+struct PendingClientWriteWaiter {
     SOCKET clientSocket = INVALID_SOCKET;
     std::uint64_t requestId = 0;
+};
+
+// Multiple client connections may wait for the same Raft log entry.
+struct PendingClientWrite {
+    std::vector<PendingClientWriteWaiter> waiters;
 };
 
 // Holds a client waiting for a quorum-confirmed read.

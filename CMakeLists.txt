@@ -206,6 +206,13 @@ add_executable(client_network_tests
 target_include_directories(client_network_tests PRIVATE include)
 target_link_libraries(client_network_tests PRIVATE ws2_32)
 
+# Real TCP Raft server client deduplication integration tests
+add_executable(raft_server_client_dedup_tests
+    tests/raft_server_client_dedup_test.cpp
+)
+
+target_link_libraries(raft_server_client_dedup_tests PRIVATE raft_server)
+
 # RaftKV command-line client
 add_executable(raftkv_client
     src/client/client_main.cpp
@@ -236,6 +243,7 @@ set(RAFTKV_TEST_TARGETS
     tcp_message_tests
     client_serializer_tests
     client_network_tests
+    raft_server_client_dedup_tests
 )
 
 foreach(test_target IN LISTS RAFTKV_TEST_TARGETS)

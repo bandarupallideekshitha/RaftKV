@@ -50,10 +50,21 @@ bool isValidState(const PersistentRaftState& state) {
              entry.key.empty() &&
              entry.value.empty());
 
+        const bool validClientMetadata =
+            (entry.clientId.empty() && entry.requestId == 0) ||
+            (!entry.clientId.empty() && entry.requestId > 0);
+
+        const bool validNoopMetadata =
+            entry.operation != LogOperation::NOOP ||
+            (entry.clientId.empty() && entry.requestId == 0);
+
         if (entry.index != expectedIndex ||
             entry.term > state.currentTerm ||
             entry.term < previousTerm ||
-            !validOperation) {
+            !validOperation ||
+            !validClientMetadata ||
+            !validNoopMetadata ||
+            entry.clientId.size() > 1024 * 1024) {
             return false;
         }
 
@@ -103,7 +114,7 @@ bool RaftStorage::save(
     }
 
     // Step 2: Write version 2 file format and metadata.
-    file << "RAFTKV_STATE 2\n";
+    file << "RAFTKV_STATE 3\n";
 
     file << state.currentTerm << " "
          << state.votedFor << " "
@@ -124,7 +135,9 @@ bool RaftStorage::save(
              << entry.term << " "
              << operation << " "
              << std::quoted(entry.key) << " "
-             << std::quoted(entry.value) << "\n";
+             << std::quoted(entry.value) << " "
+             << std::quoted(entry.clientId) << " "
+             << entry.requestId << "\n";
     }
 
     // Step 4: Verify writing.
@@ -228,7 +241,7 @@ bool RaftStorage::load(
     }
 
     if (magic != "RAFTKV_STATE" ||
-        (version != 1 && version != 2)) {
+        (version != 1 && version != 2 && version != 3)) {
         return false;
     }
 
@@ -280,6 +293,13 @@ bool RaftStorage::load(
                    >> std::quoted(entry.key)
                    >> std::quoted(entry.value))) {
             return false;
+        }
+
+        if (version >= 3) {
+            if (!(file >> std::quoted(entry.clientId)
+                       >> entry.requestId)) {
+                return false;
+            }
         }
 
         if (operation == "PUT") {

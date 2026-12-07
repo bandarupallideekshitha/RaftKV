@@ -3,10 +3,85 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+
+// Load the persistent identity of this RaftKV client installation.
+std::string loadOrCreateClientId() {
+    const char* base = std::getenv("APPDATA");
+
+    if (base == nullptr || *base == '\0') {
+        base = std::getenv("USERPROFILE");
+    }
+
+    if (base == nullptr || *base == '\0') {
+        base = std::getenv("HOME");
+    }
+
+    std::filesystem::path directory =
+        (base != nullptr && *base != '\0')
+            ? std::filesystem::path(base) / "RaftKV"
+            : std::filesystem::current_path() / ".raftkv";
+
+    std::filesystem::create_directories(directory);
+
+    const std::filesystem::path idFile = directory / "client_id";
+
+    std::ifstream input(idFile);
+    std::string existingId;
+
+    if (std::getline(input, existingId) &&
+        existingId.size() == 32) {
+
+        bool valid = true;
+
+        for (char character : existingId) {
+            if (!((character >= '0' && character <= '9') ||
+                  (character >= 'a' && character <= 'f'))) {
+                valid = false;
+                break;
+            }
+        }
+
+        if (valid) {
+            return existingId;
+        }
+    }
+
+    std::random_device randomDevice;
+    std::mt19937_64 generator(randomDevice());
+    std::uniform_int_distribution<int> distribution(0, 15);
+
+    const char* hexadecimal = "0123456789abcdef";
+
+    std::string newId;
+    newId.reserve(32);
+
+    for (int i = 0; i < 32; ++i) {
+        newId += hexadecimal[distribution(generator)];
+    }
+
+    std::ofstream output(idFile, std::ios::trunc);
+
+    if (!output) {
+        throw std::runtime_error("Could not create client identity file.");
+    }
+
+    output << newId << '\n';
+
+    if (!output) {
+        throw std::runtime_error("Could not save client identity.");
+    }
+
+    return newId;
+}
 int main(int argc, char* argv[]) {
     if (argc < 4) {
         std::cout
@@ -74,6 +149,7 @@ int main(int argc, char* argv[]) {
             std::chrono::steady_clock::now()
                 .time_since_epoch().count()
         );
+    request.clientId = loadOrCreateClientId();
 
     try {
         ClientNetwork network(6000 + nodeId);

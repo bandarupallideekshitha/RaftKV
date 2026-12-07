@@ -27,6 +27,9 @@ struct ClientRequest {
     ClientOperation operation = ClientOperation::GET;
     std::string key;
     std::string value;
+
+    // Stable identity used to recognize repeated client requests.
+    std::string clientId;
 };
 
 // Response sent from a RaftKV node to a client.

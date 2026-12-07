@@ -8,7 +8,7 @@
 namespace {
 
 constexpr std::uint32_t MAGIC = 0x524B5643;
-constexpr std::uint8_t VERSION = 1;
+constexpr std::uint8_t VERSION = 2;
 constexpr std::uint8_t REQUEST_TYPE = 1;
 constexpr std::uint8_t RESPONSE_TYPE = 2;
 constexpr std::uint32_t MAX_STRING_SIZE = 1024 * 1024;
@@ -179,7 +179,9 @@ bool ClientMessageSerializer::serializeRequest(
         !validOperation(request.operation) ||
         request.key.empty() ||
         request.key.size() > MAX_STRING_SIZE ||
-        request.value.size() > MAX_STRING_SIZE) {
+        request.value.size() > MAX_STRING_SIZE ||
+        request.clientId.empty() ||
+        request.clientId.size() > MAX_STRING_SIZE) {
         return false;
     }
 
@@ -195,6 +197,7 @@ bool ClientMessageSerializer::serializeRequest(
     writer.writeU8(static_cast<std::uint8_t>(request.operation));
     writer.writeString(request.key);
     writer.writeString(request.value);
+    writer.writeString(request.clientId);
 
     output = std::move(writer.data);
     return true;
@@ -219,13 +222,16 @@ bool ClientMessageSerializer::deserializeRequest(
 
     if (!reader.readString(temporary.key) ||
         !reader.readString(temporary.value) ||
+        !reader.readString(temporary.clientId) ||
+
         !reader.finished()) {
         return false;
     }
 
     if (temporary.requestId == 0 ||
         !validOperation(temporary.operation) ||
-        temporary.key.empty()) {
+        temporary.key.empty() ||
+        temporary.clientId.empty()) {
         return false;
     }
 
@@ -293,6 +299,7 @@ bool ClientMessageSerializer::deserializeResponse(
 
     if (!reader.readString(temporary.leaderHost) ||
         !reader.readString(temporary.value) ||
+
         !reader.readString(temporary.message) ||
         !reader.finished()) {
         return false;

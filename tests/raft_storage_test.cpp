@@ -2,6 +2,7 @@
 #include <iostream>
 #include <string>
 #include <cstdio>
+#include <fstream>
 
 #include "storage/raft_storage.h"
 
@@ -60,7 +61,7 @@ int main() {
     originalState.votedFor = 2;
 
     originalState.logEntries.push_back({
-        1, 1, LogOperation::PUT, "name", "Alice"
+        1, 1, LogOperation::PUT, "name", "Alice", "client-test", 42
     });
 
     originalState.logEntries.push_back({
@@ -109,7 +110,9 @@ int main() {
         "Recover first log entry",
         recoveredState.logEntries.size() >= 1 &&
         recoveredState.logEntries[0].key == "name" &&
-        recoveredState.logEntries[0].value == "Alice"
+        recoveredState.logEntries[0].value == "Alice" &&
+        recoveredState.logEntries[0].clientId == "client-test" &&
+        recoveredState.logEntries[0].requestId == 42
     );
 
     check(
@@ -161,6 +164,55 @@ int main() {
         !storage.save(emptyKeyState)
     );
 
+    // Test 9: Load legacy version 1 storage.
+    const std::string version1File = "raft_storage_v1_test.db";
+
+    {
+        std::ofstream legacy(version1File);
+        legacy << "RAFTKV_STATE 1\n";
+        legacy << "3 2 1\n";
+        legacy << "1 1 PUT \"legacy-key\" \"legacy-value\"\n";
+    }
+
+    PersistentRaftState version1State;
+
+    check(
+        "Load legacy version 1 storage",
+        RaftStorage(version1File).load(version1State)
+    );
+
+    check(
+        "Recover version 1 entry without client metadata",
+        version1State.commitIndex == 0 &&
+        version1State.logEntries.size() == 1 &&
+        version1State.logEntries[0].clientId.empty() &&
+        version1State.logEntries[0].requestId == 0
+    );
+
+    // Test 10: Load legacy version 2 storage.
+    const std::string version2File = "raft_storage_v2_test.db";
+
+    {
+        std::ofstream legacy(version2File);
+        legacy << "RAFTKV_STATE 2\n";
+        legacy << "3 2 1 1\n";
+        legacy << "1 1 PUT \"legacy-key\" \"legacy-value\"\n";
+    }
+
+    PersistentRaftState version2State;
+
+    check(
+        "Load legacy version 2 storage",
+        RaftStorage(version2File).load(version2State)
+    );
+
+    check(
+        "Recover version 2 commit index and legacy metadata",
+        version2State.commitIndex == 1 &&
+        version2State.logEntries.size() == 1 &&
+        version2State.logEntries[0].clientId.empty() &&
+        version2State.logEntries[0].requestId == 0
+    );
     // Test 9: Failed load must preserve existing state.
     PersistentRaftState preservedState;
 
@@ -181,6 +233,8 @@ int main() {
     // Clean up test files.
     std::remove(filename.c_str());
     std::remove((filename + ".tmp").c_str());
+    std::remove("raft_storage_v1_test.db");
+    std::remove("raft_storage_v2_test.db");
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";

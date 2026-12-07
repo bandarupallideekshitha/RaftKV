@@ -8,7 +8,7 @@
 namespace {
 
 constexpr std::uint32_t MESSAGE_MAGIC = 0x524B564D;
-constexpr std::uint8_t MESSAGE_VERSION = 2;
+constexpr std::uint8_t MESSAGE_VERSION = 3;
 
 constexpr std::uint32_t REQUEST_VOTE = 1;
 constexpr std::uint32_t REQUEST_VOTE_RESPONSE = 2;
@@ -157,10 +157,21 @@ bool validLogEntry(const LogEntry& entry) {
          entry.key.empty() &&
          entry.value.empty());
 
+    const bool validClientMetadata =
+        (entry.clientId.empty() && entry.requestId == 0) ||
+        (!entry.clientId.empty() && entry.requestId > 0);
+
+    const bool validNoopMetadata =
+        entry.operation != LogOperation::NOOP ||
+        (entry.clientId.empty() && entry.requestId == 0);
+
     return entry.index > 0 &&
            entry.key.size() <= MAX_STRING_SIZE &&
            entry.value.size() <= MAX_STRING_SIZE &&
+           entry.clientId.size() <= MAX_STRING_SIZE &&
            validOperation &&
+           validClientMetadata &&
+           validNoopMetadata &&
            entry.term > 0;
 }
 
@@ -174,6 +185,8 @@ void writeLogEntry(Writer& writer, const LogEntry& entry) {
 
     writer.writeString(entry.key);
     writer.writeString(entry.value);
+    writer.writeString(entry.clientId);
+    writer.writeNumber(entry.requestId);
 }
 
 bool readLogEntry(Reader& reader, LogEntry& entry) {
@@ -186,7 +199,9 @@ bool readLogEntry(Reader& reader, LogEntry& entry) {
             LogOperation::NOOP
         ) ||
         !reader.readString(entry.key) ||
-        !reader.readString(entry.value)) {
+        !reader.readString(entry.value) ||
+        !reader.readString(entry.clientId) ||
+        !reader.readNumber(entry.requestId)) {
         return false;
     }
 

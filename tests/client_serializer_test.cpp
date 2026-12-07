@@ -23,7 +23,7 @@ int main() {
     std::vector<char> bytes;
 
     ClientRequest putRequest{
-        1001, ClientOperation::PUT, "username", "Deekshitha"
+        1001, ClientOperation::PUT, "username", "Deekshitha", "client-test"
     };
 
     check(
@@ -42,12 +42,13 @@ int main() {
         decodedRequest.requestId == 1001 &&
         decodedRequest.operation == ClientOperation::PUT &&
         decodedRequest.key == "username" &&
-        decodedRequest.value == "Deekshitha",
+        decodedRequest.value == "Deekshitha" &&
+        decodedRequest.clientId == "client-test",
         "PUT request fields match"
     );
 
     ClientRequest getRequest{
-        1002, ClientOperation::GET, "username", ""
+        1002, ClientOperation::GET, "username", "", "client-test"
     };
 
     check(
@@ -59,7 +60,7 @@ int main() {
     );
 
     ClientRequest deleteRequest{
-        1003, ClientOperation::REMOVE, "username", ""
+        1003, ClientOperation::REMOVE, "username", "", "client-test"
     };
 
     check(
@@ -128,7 +129,7 @@ int main() {
     );
 
     ClientRequest invalidRequest{
-        0, ClientOperation::PUT, "key", "value"
+        0, ClientOperation::PUT, "key", "value", "client-test"
     };
 
     check(
@@ -137,7 +138,7 @@ int main() {
     );
 
     invalidRequest = {
-        1005, ClientOperation::PUT, "", "value"
+        1005, ClientOperation::PUT, "", "value", "client-test"
     };
 
     check(
@@ -146,7 +147,7 @@ int main() {
     );
 
     invalidRequest = {
-        1006, ClientOperation::GET, "key", "unexpected"
+        1006, ClientOperation::GET, "key", "unexpected", "client-test"
     };
 
     check(
@@ -155,8 +156,17 @@ int main() {
     );
 
     ClientRequest validRequest{
-        1007, ClientOperation::GET, "key", ""
+        1007, ClientOperation::GET, "key", "", "client-test"
     };
+
+    ClientRequest emptyClientIdRequest{
+        1008, ClientOperation::GET, "key", "", ""
+    };
+
+    check(
+        !ClientMessageSerializer::serializeRequest(emptyClientIdRequest, bytes),
+        "Reject request with empty client ID"
+    );
 
     ClientMessageSerializer::serializeRequest(validRequest, bytes);
     bytes.pop_back();
@@ -165,6 +175,7 @@ int main() {
         !ClientMessageSerializer::deserializeRequest(bytes, decodedRequest),
         "Reject truncated request"
     );
+
 
     ClientMessageSerializer::serializeRequest(validRequest, bytes);
     bytes.push_back(0);

@@ -83,6 +83,9 @@ int main() {
         4, 6, LogOperation::DELETE, "age", ""
     });
 
+    append.entries[0].clientId = "client-test";
+    append.entries[0].requestId = 42;
+
     auto appendData = MessageSerializer::serialize(append);
     AppendEntriesMessage restoredAppend;
 
@@ -103,7 +106,11 @@ int main() {
         restoredAppend.entries.size() == 2 &&
         restoredAppend.entries[0].key == "name" &&
         restoredAppend.entries[0].value == "Alice" &&
-        restoredAppend.entries[1].operation == LogOperation::DELETE
+        restoredAppend.entries[0].clientId == "client-test" &&
+        restoredAppend.entries[0].requestId == 42 &&
+        restoredAppend.entries[1].operation == LogOperation::DELETE &&
+        restoredAppend.entries[1].clientId.empty() &&
+        restoredAppend.entries[1].requestId == 0
     );
 
     // Test 4: Empty AppendEntries heartbeat
@@ -246,6 +253,16 @@ int main() {
         restoredNoop.entries[0].key.empty() &&
         restoredNoop.entries[0].value.empty() &&
         restoredNoop.requestId == noopMessage.requestId
+    );
+
+    // Test 13: Reject incomplete client request metadata.
+    AppendEntriesMessage invalidMetadata = append;
+    invalidMetadata.entries[0].requestId = 0;
+    invalidMetadata.entries[0].clientId = "client-test";
+
+    check(
+        "Reject incomplete client request metadata",
+        MessageSerializer::serialize(invalidMetadata).empty()
     );
 
     std::cout << "\n===== Test Summary =====\n";
