@@ -1,4 +1,4 @@
-﻿#ifndef CLIENT_MESSAGE_H
+#ifndef CLIENT_MESSAGE_H
 #define CLIENT_MESSAGE_H
 
 #include <cstdint>
@@ -43,4 +43,3 @@ struct ClientResponse {
 };
 
 #endif
-

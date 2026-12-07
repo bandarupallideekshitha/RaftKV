@@ -510,4 +510,3 @@ bool ClientNetwork::exchangeMessage(
 int ClientNetwork::getPort() const {
     return port;
 }
-

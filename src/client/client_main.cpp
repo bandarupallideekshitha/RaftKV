@@ -1,4 +1,4 @@
-﻿#include "client/client_network.h"
+#include "client/client_network.h"
 #include "client/client_serializer.h"
 
 #include <chrono>
@@ -172,4 +172,3 @@ int main(int argc, char* argv[]) {
 
     return 1;
 }
-

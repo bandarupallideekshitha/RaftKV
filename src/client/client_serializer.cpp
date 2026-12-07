@@ -1,4 +1,4 @@
-﻿#include "client/client_serializer.h"
+#include "client/client_serializer.h"
 
 #include <cstdint>
 #include <limits>
@@ -307,4 +307,3 @@ bool ClientMessageSerializer::deserializeResponse(
     response = std::move(temporary);
     return true;
 }
-
