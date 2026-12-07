@@ -107,6 +107,28 @@ void RaftCluster::setNodeAvailability(
     );
 }
 
+// Simulate a bidirectional network partition between two cluster nodes.
+void RaftCluster::setLinkAvailability(
+    int firstNodeIndex,
+    int secondNodeIndex,
+    bool available
+) {
+    RaftNode& firstNode = getNode(firstNodeIndex);
+    RaftNode& secondNode = getNode(secondNodeIndex);
+
+    if (firstNodeIndex == secondNodeIndex) {
+        throw std::invalid_argument(
+            "A node cannot be partitioned from itself."
+        );
+    }
+
+    network.setLinkAvailability(
+        firstNode.getNodeId(),
+        secondNode.getNodeId(),
+        available
+    );
+}
+
 // Simulate a node crash.
 void RaftCluster::crashNode(int nodeIndex) {
 

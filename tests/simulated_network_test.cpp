@@ -243,6 +243,107 @@ int main() {
     check("Keep node registered after message cleanup",
           network.isNodeAvailable(2));
 
+
+    // Network partition tests.
+    std::cout << "\n===== Network Partition Tests =====\n\n";
+
+    // Isolate Node 1 from Node 3.
+    network.setLinkAvailability(1, 3, false);
+
+    check("Block communication from Node 1 to Node 3",
+          !network.isLinkAvailable(1, 3));
+
+    check("Block communication from Node 3 to Node 1",
+          !network.isLinkAvailable(3, 1));
+
+    RequestVoteMessage partitionVoteRequest{1, 3, 4, 0, 0};
+
+    check("Reject vote request across partition",
+          !network.sendVoteRequest(partitionVoteRequest));
+
+    RequestVoteResponseMessage partitionVoteResponse{3, 1, 4, true};
+
+    check("Reject vote response across partition",
+          !network.sendVoteResponse(partitionVoteResponse));
+
+    AppendEntriesMessage partitionAppendEntries{
+        1, 3, 4, 0, 0, {}, 0
+    };
+
+    check("Reject heartbeat across partition",
+          !network.sendAppendEntries(partitionAppendEntries));
+
+    AppendEntriesResponseMessage partitionAppendEntriesResponse{
+        3, 1, 4, true
+    };
+
+    check("Reject replication response across partition",
+          !network.sendAppendEntriesResponse(
+              partitionAppendEntriesResponse
+          ));
+
+    // Restore communication.
+    network.setLinkAvailability(1, 3, true);
+
+    check("Restore communication in both directions",
+          network.isLinkAvailable(1, 3) &&
+          network.isLinkAvailable(3, 1));
+
+    check("Send vote request after link restoration",
+          network.sendVoteRequest(partitionVoteRequest));
+
+    check("Receive vote request after link restoration",
+          network.receiveVoteRequest(3, receivedRequest));
+
+    check("Send vote response after link restoration",
+          network.sendVoteResponse(partitionVoteResponse));
+
+    check("Receive vote response after link restoration",
+          network.receiveVoteResponse(1, receivedResponse));
+
+    check("Send heartbeat after link restoration",
+          network.sendAppendEntries(partitionAppendEntries));
+
+    check("Receive heartbeat after link restoration",
+          network.receiveAppendEntries(3, receivedHeartbeat));
+
+    check("Send replication response after link restoration",
+          network.sendAppendEntriesResponse(
+              partitionAppendEntriesResponse
+          ));
+
+    check("Receive replication response after link restoration",
+          network.receiveAppendEntriesResponse(
+              1,
+              receivedHeartbeatResponse
+          ));
+
+    // A queued message must not cross a newly created partition.
+    RequestVoteMessage queuedBeforePartition{1, 3, 5, 0, 0};
+
+    check("Queue message before creating partition",
+          network.sendVoteRequest(queuedBeforePartition));
+
+    network.setLinkAvailability(1, 3, false);
+
+    check("Discard queued message after link is partitioned",
+          !network.receiveVoteRequest(3, receivedRequest));
+
+    network.setLinkAvailability(1, 3, true);
+
+    // Invalid link endpoints must be rejected.
+    bool invalidLinkRejected = false;
+
+    try {
+        network.setLinkAvailability(1, 99, false);
+    } catch (const std::invalid_argument&) {
+        invalidLinkRejected = true;
+    }
+
+    check("Reject link to unregistered node",
+          invalidLinkRejected);
+
+
     // Test summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << "\n";

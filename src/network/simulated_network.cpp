@@ -60,12 +60,40 @@ bool SimulatedNetwork::isNodeAvailable(int nodeId) const {
     return it->second;
 }
 
+// Enable or disable communication between two nodes.
+void SimulatedNetwork::setLinkAvailability(
+    int from,
+    int to,
+    bool available
+) {
+    if (nodeAvailability.find(from) == nodeAvailability.end() ||
+        nodeAvailability.find(to) == nodeAvailability.end()) {
+        throw std::invalid_argument("Both nodes must be registered.");
+    }
+
+    if (available) {
+        blockedLinks.erase({from, to});
+        blockedLinks.erase({to, from});
+    } else {
+        blockedLinks.insert({from, to});
+        blockedLinks.insert({to, from});
+    }
+}
+
+// Check whether two nodes can communicate.
+bool SimulatedNetwork::isLinkAvailable(int from, int to) const {
+    if (!isNodeAvailable(from) || !isNodeAvailable(to)) {
+        return false;
+    }
+
+    return blockedLinks.find({from, to}) == blockedLinks.end();
+}
+
 // Send a vote request.
 bool SimulatedNetwork::sendVoteRequest(
     const RequestVoteMessage& message
 ) {
-    if (!isNodeAvailable(message.from) ||
-        !isNodeAvailable(message.to)) {
+    if (!isLinkAvailable(message.from, message.to)) {
         return false;
     }
 
@@ -85,6 +113,11 @@ bool SimulatedNetwork::receiveVoteRequest(
 
     auto& messages = voteRequests[nodeId];
 
+    while (!messages.empty() &&
+           !isLinkAvailable(messages.front().from, messages.front().to)) {
+        messages.pop();
+    }
+
     if (messages.empty()) {
         return false;
     }
@@ -99,8 +132,7 @@ bool SimulatedNetwork::receiveVoteRequest(
 bool SimulatedNetwork::sendVoteResponse(
     const RequestVoteResponseMessage& message
 ) {
-    if (!isNodeAvailable(message.from) ||
-        !isNodeAvailable(message.to)) {
+    if (!isLinkAvailable(message.from, message.to)) {
         return false;
     }
 
@@ -120,6 +152,11 @@ bool SimulatedNetwork::receiveVoteResponse(
 
     auto& messages = voteResponses[nodeId];
 
+    while (!messages.empty() &&
+           !isLinkAvailable(messages.front().from, messages.front().to)) {
+        messages.pop();
+    }
+
     if (messages.empty()) {
         return false;
     }
@@ -134,8 +171,7 @@ bool SimulatedNetwork::receiveVoteResponse(
 bool SimulatedNetwork::sendAppendEntries(
     const AppendEntriesMessage& message
 ) {
-    if (!isNodeAvailable(message.from) ||
-        !isNodeAvailable(message.to)) {
+    if (!isLinkAvailable(message.from, message.to)) {
         return false;
     }
 
@@ -155,6 +191,11 @@ bool SimulatedNetwork::receiveAppendEntries(
 
     auto& messages = appendEntriesRequests[nodeId];
 
+    while (!messages.empty() &&
+           !isLinkAvailable(messages.front().from, messages.front().to)) {
+        messages.pop();
+    }
+
     if (messages.empty()) {
         return false;
     }
@@ -169,8 +210,7 @@ bool SimulatedNetwork::receiveAppendEntries(
 bool SimulatedNetwork::sendAppendEntriesResponse(
     const AppendEntriesResponseMessage& message
 ) {
-    if (!isNodeAvailable(message.from) ||
-        !isNodeAvailable(message.to)) {
+    if (!isLinkAvailable(message.from, message.to)) {
         return false;
     }
 
@@ -189,6 +229,11 @@ bool SimulatedNetwork::receiveAppendEntriesResponse(
     }
 
     auto& messages = appendEntriesResponses[nodeId];
+
+    while (!messages.empty() &&
+           !isLinkAvailable(messages.front().from, messages.front().to)) {
+        messages.pop();
+    }
 
     if (messages.empty()) {
         return false;

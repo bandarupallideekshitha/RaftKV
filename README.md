@@ -12,6 +12,7 @@ The project explores core distributed-systems concepts through a working impleme
 - **Log Replication:** Replicates client write operations across the cluster.
 - **Majority-Based Commit:** Commits replicated writes after receiving confirmation from a majority.
 - **Fault Tolerance:** Supports continued operation when a minority of nodes become unavailable.
+- **Network Partition Simulation:** Tests minority isolation, majority leadership, write commitment, and recovery after network reconnection.
 - **Persistent Storage:** Stores Raft state and log information on disk.
 - **TCP Communication:** Connects independent server processes using TCP sockets.
 - **Client Interface:** Supports PUT, GET, and DELETE operations.
@@ -105,22 +106,22 @@ flowchart TB
 
 ```text
 RaftKV/
-├── include/
-│   ├── client/
-│   ├── network/
-│   ├── raft/
-│   └── storage/
-├── src/
-│   ├── client/
-│   ├── core/
-│   ├── network/
-│   ├── raft/
-│   └── storage/
-├── tests/
-├── benchmarks/
-├── docs/
-├── CMakeLists.txt
-└── README.md
+â”œâ”€â”€ include/
+â”‚   â”œâ”€â”€ client/
+â”‚   â”œâ”€â”€ network/
+â”‚   â”œâ”€â”€ raft/
+â”‚   â””â”€â”€ storage/
+â”œâ”€â”€ src/
+â”‚   â”œâ”€â”€ client/
+â”‚   â”œâ”€â”€ core/
+â”‚   â”œâ”€â”€ network/
+â”‚   â”œâ”€â”€ raft/
+â”‚   â””â”€â”€ storage/
+â”œâ”€â”€ tests/
+â”œâ”€â”€ benchmarks/
+â”œâ”€â”€ docs/
+â”œâ”€â”€ CMakeLists.txt
+â””â”€â”€ README.md
 ```
 
 ## Build Instructions
@@ -158,19 +159,19 @@ cmake --build build -j4
 
 Open three separate PowerShell terminals in the project directory.
 
-**Terminal 1 — Node 1**
+**Terminal 1 â€” Node 1**
 
 ```powershell
 .\build\raft_server.exe 1
 ```
 
-**Terminal 2 — Node 2**
+**Terminal 2 â€” Node 2**
 
 ```powershell
 .\build\raft_server.exe 2
 ```
 
-**Terminal 3 — Node 3**
+**Terminal 3 â€” Node 3**
 
 ```powershell
 .\build\raft_server.exe 3
@@ -184,19 +185,19 @@ The cluster uses ports 5001, 5002, and 5003 for Raft communication, and ports 60
 
 Run client commands from another PowerShell terminal.
 
-### PUT — Store a value
+### PUT â€” Store a value
 
 ```powershell
 .\build\raftkv_client.exe 1 PUT username developer
 ```
 
-### GET — Retrieve a value
+### GET â€” Retrieve a value
 
 ```powershell
 .\build\raftkv_client.exe 2 GET username
 ```
 
-### DELETE — Remove a value
+### DELETE â€” Remove a value
 
 ```powershell
 .\build\raftkv_client.exe 3 DELETE username
@@ -232,8 +233,8 @@ ctest --test-dir build --output-on-failure
 
 | Metric | Result |
 |---|---:|
-| Registered test suites | 13 |
-| Passed | 13 |
+| Registered test suites | 14 |
+| Passed | 14 |
 | Failed | 0 |
 | Build | Successful |
 
@@ -289,10 +290,10 @@ Both Node 1 and Node 3 contained the following persisted log entry:
 
 ### Latest Automated Test Results
 
-- Registered test suites: 13
-- Passed: 13
+- Registered test suites: 14
+- Passed: 14
 - Failed: 0
-- Total time: 1.93 seconds
+- Total time: 2.07 seconds
 
 These results reflect the tested configuration. Further fault-injection and extended reliability testing remain future improvements.
 
@@ -305,5 +306,3 @@ RaftKV is an actively developed educational distributed-systems project. Its goa
 **Deekshitha Bandarupalli**
 
 C++ | Data Structures and Algorithms | Distributed Systems
-
-

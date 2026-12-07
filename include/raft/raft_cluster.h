@@ -70,6 +70,14 @@ public:
 
     void setNodeAvailability(int nodeIndex, bool available);
 
+    // Simulate a bidirectional network partition between two nodes.
+    // Arguments are zero-based cluster indexes.
+    void setLinkAvailability(
+        int firstNodeIndex,
+        int secondNodeIndex,
+        bool available
+    );
+
     // Simulate a node crash and clear its pending messages.
     void crashNode(int nodeIndex);
 

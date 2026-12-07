@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <queue>
 #include <stdexcept>
+#include <set>
+#include <utility>
 
 #include "network/raft_message.h"
 
@@ -24,6 +26,9 @@ private:
     // Nodes that are currently available.
     std::unordered_map<int, bool> nodeAvailability;
 
+    // Blocked communication links (stored in both directions).
+    std::set<std::pair<int, int>> blockedLinks;
+
 public:
     // Register a node in the simulated network.
     void registerNode(int nodeId);
@@ -36,6 +41,13 @@ public:
 
     // Check whether a node is available.
     bool isNodeAvailable(int nodeId) const;
+
+    // Enable or disable communication between two nodes.
+    // The setting applies in both directions.
+    void setLinkAvailability(int from, int to, bool available);
+
+    // Check whether two nodes can communicate.
+    bool isLinkAvailable(int from, int to) const;
 
     // Send a vote request.
     bool sendVoteRequest(const RequestVoteMessage& message);
