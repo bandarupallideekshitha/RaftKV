@@ -221,6 +221,33 @@ int main() {
         )
     );
 
+    // Test 12: NOOP log entry serialization and deserialization.
+    AppendEntriesMessage noopMessage;
+
+    noopMessage.from = 1;
+    noopMessage.to = 2;
+    noopMessage.term = 7;
+    noopMessage.prevLogIndex = 0;
+    noopMessage.prevLogTerm = 0;
+    noopMessage.entries.push_back({
+        1, 7, LogOperation::NOOP, "", ""
+    });
+    noopMessage.requestId = 9876;
+
+    auto noopData = MessageSerializer::serialize(noopMessage);
+    AppendEntriesMessage restoredNoop{};
+
+    check(
+        "NOOP log entry serialization and deserialization",
+        !noopData.empty() &&
+        MessageSerializer::deserialize(noopData, restoredNoop) &&
+        restoredNoop.entries.size() == 1 &&
+        restoredNoop.entries[0].operation == LogOperation::NOOP &&
+        restoredNoop.entries[0].key.empty() &&
+        restoredNoop.entries[0].value.empty() &&
+        restoredNoop.requestId == noopMessage.requestId
+    );
+
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';
     std::cout << "Failed: " << failed << '\n';

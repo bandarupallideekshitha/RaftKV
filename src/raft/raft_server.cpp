@@ -1,6 +1,7 @@
 
 
 #include "raft/raft_server.h"
+#include "client/client_serializer.h"
 
 #include <algorithm>
 #include <iostream>
@@ -23,6 +24,7 @@ constexpr int RECEIVE_TIMEOUT_MS = 100;
 
 // Replication response timeout and retry delay.
 constexpr int REPLICATION_RETRY_MS = 500;
+constexpr int READ_INDEX_TIMEOUT_MS = 1000;
 
 } // namespace
 
@@ -35,6 +37,7 @@ RaftServer::RaftServer(
     : nodeId(id),
       node(id, persistenceFile),
       network(id, port),
+      clientNetwork(port + 1000),
       running(false),
       nextRequestId(1),
       leaderId(-1),
@@ -126,6 +129,11 @@ bool RaftServer::start() {
         return false;
     }
 
+    if (!clientNetwork.start()) {
+        network.stop();
+        return false;
+    }
+
     running = true;
 
     resetElectionDeadline();
@@ -137,10 +145,24 @@ bool RaftServer::start() {
     try {
         receiverThread =
             std::thread(&RaftServer::receiveMessages, this);
+
+        clientReceiverThread =
+            std::thread(&RaftServer::receiveClientRequests, this);
     }
     catch (...) {
         running = false;
+
+        clientNetwork.stop();
         network.stop();
+
+        if (receiverThread.joinable()) {
+            receiverThread.join();
+        }
+
+        if (clientReceiverThread.joinable()) {
+            clientReceiverThread.join();
+        }
+
         throw;
     }
 
@@ -152,16 +174,37 @@ void RaftServer::requestStop() {
     running = false;
 }
 
-// Stop the TCP server safely.
+// Stop both TCP servers and join their receiver threads.
 void RaftServer::stop() {
 
     requestStop();
+
+    clientNetwork.stop();
+    network.stop();
 
     if (receiverThread.joinable()) {
         receiverThread.join();
     }
 
-    network.stop();
+    if (clientReceiverThread.joinable()) {
+        clientReceiverThread.join();
+    }
+
+    // Close requests that were received but not processed.
+    {
+        std::lock_guard<std::mutex> lock(clientMessageMutex);
+
+        while (!incomingClientRequests.empty()) {
+            IncomingClientRequest request =
+                std::move(incomingClientRequests.front());
+
+            incomingClientRequests.pop();
+
+            if (request.clientSocket != INVALID_SOCKET) {
+                closesocket(request.clientSocket);
+            }
+        }
+    }
 }
 
 // Receive messages in the background.
@@ -249,6 +292,448 @@ void RaftServer::receiveMessages() {
 }
 
 // Process messages on the main thread.
+// Process queued application-client requests on the Raft main thread.
+void RaftServer::processClientRequests() {
+
+    while (true) {
+
+        IncomingClientRequest incoming;
+
+        {
+            std::lock_guard<std::mutex> lock(clientMessageMutex);
+
+            if (incomingClientRequests.empty()) {
+                break;
+            }
+
+            incoming = std::move(incomingClientRequests.front());
+            incomingClientRequests.pop();
+        }
+
+        ClientResponse response;
+        response.requestId = incoming.request.requestId;
+
+        // Add the known leader's connection information.
+        auto populateLeaderInformation = [&]() {
+
+            response.leaderId = leaderId;
+
+            if (leaderId == nodeId) {
+                response.leaderHost = "127.0.0.1";
+                response.leaderPort =
+                    static_cast<std::uint16_t>(clientNetwork.getPort());
+                return;
+            }
+
+            for (const RaftPeer& peer : peers) {
+
+                if (peer.nodeId == leaderId) {
+                    response.leaderHost = peer.host;
+                    response.leaderPort =
+                        static_cast<std::uint16_t>(peer.port + 1000);
+                    return;
+                }
+            }
+        };
+
+        // Only the current leader may accept client operations.
+        if (node.getState() != NodeState::LEADER) {
+
+            response.status = ClientStatus::NOT_LEADER;
+            response.message = "This node is not the Raft leader.";
+
+            populateLeaderInformation();
+
+            sendClientResponse(incoming.clientSocket, response);
+            continue;
+        }
+
+        // Route GET requests through the quorum-confirmed read path.
+        if (incoming.request.operation == ClientOperation::GET) {
+
+            startOrJoinReadRound(incoming);
+            continue;
+        }
+
+        LogEntry entry;
+
+        entry.index = node.getLastLogIndex() + 1;
+        entry.term = node.getCurrentTerm();
+        entry.key = incoming.request.key;
+        entry.value = incoming.request.value;
+
+        if (incoming.request.operation == ClientOperation::PUT) {
+            entry.operation = LogOperation::PUT;
+        }
+        else if (incoming.request.operation == ClientOperation::REMOVE) {
+            entry.operation = LogOperation::DELETE;
+        }
+        else {
+
+            response.status = ClientStatus::INVALID_REQUEST;
+            response.leaderId = nodeId;
+            response.message = "Unsupported client operation.";
+
+            sendClientResponse(incoming.clientSocket, response);
+            continue;
+        }
+
+        // Persist the new log entry before accepting it.
+        if (!node.appendLogEntry(entry)) {
+
+            response.status = ClientStatus::INTERNAL_ERROR;
+            response.leaderId = nodeId;
+            response.message = "Could not persist the Raft log entry.";
+
+            sendClientResponse(incoming.clientSocket, response);
+            continue;
+        }
+
+        // Keep the connection open until Raft commits this entry.
+        pendingClientWrites.emplace(
+            entry.index,
+            PendingClientWrite{
+                incoming.clientSocket,
+                incoming.request.requestId
+            }
+        );
+
+        // Replicate the new entry to all configured peers.
+        for (const RaftPeer& peer : peers) {
+            sendAppendEntries(peer.nodeId);
+        }
+
+        // Also handles the single-node cluster case.
+        updateLeaderCommitIndex();
+    }
+}
+// Receive application-client requests in a background thread.
+void RaftServer::receiveClientRequests() {
+
+    while (running) {
+
+        std::vector<char> data;
+        SOCKET clientSocket = INVALID_SOCKET;
+
+        bool received = clientNetwork.receiveMessage(
+            data,
+            clientSocket
+        );
+
+        if (!received) {
+            continue;
+        }
+
+        ClientRequest request;
+
+        if (!ClientMessageSerializer::deserializeRequest(
+                data,
+                request
+            )) {
+
+            closesocket(clientSocket);
+            continue;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(clientMessageMutex);
+
+            if (!running) {
+                closesocket(clientSocket);
+                continue;
+            }
+
+            incomingClientRequests.push({
+                request,
+                clientSocket
+            });
+        }
+    }
+}
+// Serialize and send a response to an application client.
+void RaftServer::sendClientResponse(
+    SOCKET clientSocket,
+    const ClientResponse& response
+) {
+
+    if (clientSocket == INVALID_SOCKET) {
+        return;
+    }
+
+    std::vector<char> data;
+
+    if (!ClientMessageSerializer::serializeResponse(
+            response,
+            data
+        )) {
+
+        closesocket(clientSocket);
+        return;
+    }
+
+    if (!clientNetwork.sendResponse(clientSocket, data)) {
+        // ClientNetwork handles the socket cleanup.
+        return;
+    }
+}
+
+// Fail all client writes that are waiting for Raft commitment.
+void RaftServer::failPendingClientWrites(
+    ClientStatus status,
+    const std::string& message
+) {
+
+    for (const auto& item : pendingClientWrites) {
+
+        ClientResponse response;
+
+        response.requestId = item.second.requestId;
+        response.status = status;
+        response.leaderId = leaderId;
+        response.message = message;
+
+        if (leaderId == nodeId) {
+            response.leaderId = nodeId;
+        }
+        else {
+            for (const RaftPeer& peer : peers) {
+                if (peer.nodeId == leaderId) {
+                    response.leaderHost = peer.host;
+                    response.leaderPort =
+                        static_cast<std::uint16_t>(peer.port + 1000);
+                    break;
+                }
+            }
+        }
+
+        sendClientResponse(
+            item.second.clientSocket,
+            response
+        );
+    }
+
+    pendingClientWrites.clear();
+}
+void RaftServer::startOrJoinReadRound(
+    const IncomingClientRequest& incoming
+) {
+
+    if (node.getState() != NodeState::LEADER) {
+
+        ClientResponse response;
+        response.requestId = incoming.request.requestId;
+        response.status = ClientStatus::NOT_LEADER;
+        response.leaderId = leaderId;
+        response.message = "This node is not the current leader.";
+
+        sendClientResponse(incoming.clientSocket, response);
+        return;
+    }
+
+    PendingClientRead pending;
+    pending.clientSocket = incoming.clientSocket;
+    pending.requestId = incoming.request.requestId;
+    pending.key = incoming.request.key;
+
+    pendingClientReads.push_back(std::move(pending));
+
+    // All GET requests arriving during one round share its confirmation.
+    if (!readRoundActive) {
+
+        readRoundActive = true;
+        readRoundTerm = node.getCurrentTerm();
+        readRoundCommitIndex = node.getCommitIndex();
+        readRoundDeadline =
+            Clock::now() +
+            std::chrono::milliseconds(READ_INDEX_TIMEOUT_MS);
+
+        readRoundAcknowledgements.clear();
+        readRoundAcknowledgements.insert(nodeId);
+        pendingReadRequestIds.clear();
+    }
+
+    processReadRound();
+}
+
+
+// Complete a read round only after a fresh quorum confirmation
+// and application of every entry committed by the leader.
+void RaftServer::processReadRound() {
+
+    if (!readRoundActive) {
+        return;
+    }
+
+    if (pendingClientReads.empty()) {
+
+        readRoundActive = false;
+        readRoundAcknowledgements.clear();
+        pendingReadRequestIds.clear();
+        return;
+    }
+
+    if (node.getState() != NodeState::LEADER ||
+        node.getCurrentTerm() != readRoundTerm) {
+
+        failPendingClientReads(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the read was confirmed."
+        );
+
+        return;
+    }
+
+    if (Clock::now() >= readRoundDeadline) {
+
+        failPendingClientReads(
+            ClientStatus::TIMEOUT,
+            "Timed out waiting for a fresh Raft quorum confirmation."
+        );
+
+        return;
+    }
+
+    const std::size_t clusterSize = peers.size() + 1;
+    const std::size_t majority = clusterSize / 2 + 1;
+
+    if (readRoundAcknowledgements.size() >= majority) {
+
+        bool currentTermEntryCommitted = false;
+
+        const std::uint64_t commitIndex =
+            node.getCommitIndex();
+
+        for (const LogEntry& entry : node.getLogEntries()) {
+
+            if (entry.term == readRoundTerm &&
+                entry.index <= commitIndex) {
+
+                currentTermEntryCommitted = true;
+                break;
+            }
+        }
+
+        // Raft requires a committed entry from this leader's term
+        // before the leader can safely serve linearizable reads.
+        if (currentTermEntryCommitted &&
+            node.getLastApplied() >= commitIndex) {
+
+            completePendingClientReads();
+            return;
+        }
+    }
+
+    // Request fresh confirmation from peers that have not yet
+    // acknowledged this read round. Existing requests are not counted.
+    for (const RaftPeer& peer : peers) {
+
+        if (readRoundAcknowledgements.find(peer.nodeId) !=
+            readRoundAcknowledgements.end()) {
+
+            continue;
+        }
+
+        if (pendingRequestId.find(peer.nodeId) !=
+            pendingRequestId.end()) {
+
+            continue;
+        }
+
+        sendAppendEntries(peer.nodeId);
+    }
+}
+
+
+// Read the state machine only after the read round is safe to complete.
+void RaftServer::completePendingClientReads() {
+
+    if (!readRoundActive ||
+        node.getState() != NodeState::LEADER ||
+        node.getCurrentTerm() != readRoundTerm ||
+        node.getLastApplied() < node.getCommitIndex()) {
+
+        return;
+    }
+
+    const std::uint64_t currentTerm = node.getCurrentTerm();
+
+    bool currentTermEntryCommitted = false;
+
+    for (const LogEntry& entry : node.getLogEntries()) {
+
+        if (entry.term == currentTerm &&
+            entry.index <= node.getCommitIndex()) {
+
+            currentTermEntryCommitted = true;
+            break;
+        }
+    }
+
+    if (!currentTermEntryCommitted) {
+        return;
+    }
+
+    std::vector<PendingClientRead> completedReads;
+    completedReads.swap(pendingClientReads);
+
+    readRoundActive = false;
+    readRoundAcknowledgements.clear();
+    pendingReadRequestIds.clear();
+
+    for (const PendingClientRead& pending : completedReads) {
+
+        ClientResponse response;
+        response.requestId = pending.requestId;
+        response.leaderId = nodeId;
+
+        std::string value;
+
+        if (node.getValue(pending.key, value)) {
+
+            response.status = ClientStatus::SUCCESS;
+            response.value = value;
+            response.message = "Read confirmed by a Raft quorum.";
+        }
+        else {
+
+            response.status = ClientStatus::NOT_FOUND;
+            response.message = "The requested key does not exist.";
+        }
+
+        sendClientResponse(
+            pending.clientSocket,
+            response
+        );
+    }
+}
+
+
+// Fail every client waiting for the active read round.
+void RaftServer::failPendingClientReads(
+    ClientStatus status,
+    const std::string& message
+) {
+
+    for (const PendingClientRead& pending : pendingClientReads) {
+
+        ClientResponse response;
+        response.requestId = pending.requestId;
+        response.status = status;
+        response.leaderId = leaderId;
+        response.message = message;
+
+        sendClientResponse(
+            pending.clientSocket,
+            response
+        );
+    }
+
+    pendingClientReads.clear();
+    readRoundActive = false;
+    readRoundAcknowledgements.clear();
+    pendingReadRequestIds.clear();
+}
+
 void RaftServer::processIncomingMessages() {
 
     while (true) {
@@ -336,7 +821,8 @@ void RaftServer::startElection() {
     try {
         node.becomeCandidate();
     }
-    catch (const std::exception&) {
+    catch (const std::exception& error) {
+        std::cerr << "[Node " << nodeId << "] ELECTION START FAILED: " << error.what() << std::endl;
         resetElectionDeadline();
         return;
     }
@@ -383,10 +869,49 @@ void RaftServer::startElection() {
             matchIndex[peer.nodeId] = 0;
         }
 
+        if (!appendLeaderNoOp()) {
+            return;
+        }
+        updateLeaderCommitIndex();
         sendHeartbeats();
     }
 }
 
+// Append and persist the leader's initial NOOP entry.
+bool RaftServer::appendLeaderNoOp() {
+
+    LogEntry entry{
+        node.getLastLogIndex() + 1,
+        node.getCurrentTerm(),
+        LogOperation::NOOP,
+        "",
+        ""
+    };
+
+    if (!node.appendLogEntry(entry)) {
+
+        std::cerr
+            << "[Node " << nodeId
+            << "] Could not persist leader NOOP. Stepping down."
+            << std::endl;
+
+        node.becomeFollower(node.getCurrentTerm());
+
+        leaderId = -1;
+        resetReplicationState();
+        resetElectionDeadline();
+
+        return false;
+    }
+
+    std::cout
+        << "[Node " << nodeId
+        << "] Appended leader NOOP at index "
+        << entry.index
+        << std::endl;
+
+    return true;
+}
 // Send vote requests to all peers.
 void RaftServer::sendVoteRequests() {
 
@@ -484,8 +1009,12 @@ void RaftServer::handleRequestVote(
                 << std::endl;
         }
 
-        resetReplicationState();
         leaderId = -1;
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+        resetReplicationState();
         votesReceived.clear();
         resetElectionDeadline();
     }
@@ -540,11 +1069,16 @@ void RaftServer::handleRequestVoteResponse(
             << message.term
             << std::endl;
 
+        leaderId = -1;
+
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+
         resetReplicationState();
 
         votesReceived.clear();
-
-        leaderId = -1;
 
         resetElectionDeadline();
 
@@ -595,6 +1129,10 @@ void RaftServer::handleRequestVoteResponse(
 
     heartbeatDeadline = Clock::now();
 
+    if (!appendLeaderNoOp()) {
+        return;
+    }
+
     sendHeartbeats();
 }
 
@@ -641,6 +1179,15 @@ void RaftServer::handleAppendEntries(
                     << "] Stepped down to FOLLOWER. Term: "
                     << node.getCurrentTerm()
                     << std::endl;
+            }
+
+            if (previousState == NodeState::LEADER) {
+                leaderId = message.from;
+
+                failPendingClientWrites(
+                    ClientStatus::NOT_LEADER,
+                    "Leadership changed before the request was committed."
+                );
             }
 
             resetReplicationState();
@@ -699,9 +1246,14 @@ void RaftServer::handleAppendEntriesResponse(
             << message.term
             << std::endl;
 
-        resetReplicationState();
-
         leaderId = -1;
+
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+
+        resetReplicationState();
 
         votesReceived.clear();
 
@@ -738,6 +1290,11 @@ void RaftServer::handleAppendEntriesResponse(
         return;
     }
 
+    auto readRequest = pendingReadRequestIds.find(message.from);
+    const bool isReadConfirmation =
+        readRequest != pendingReadRequestIds.end() &&
+        readRequest->second == message.requestId;
+
     const std::uint64_t sentIndex =
         pendingIndex->second;
 
@@ -769,12 +1326,26 @@ void RaftServer::handleAppendEntriesResponse(
         replicationDeadline.erase(message.from);
         retryDeadline.erase(message.from);
 
+        if (isReadConfirmation) {
+            pendingReadRequestIds.erase(message.from);
+            if (readRoundActive &&
+                readRoundTerm == message.term &&
+                message.term == node.getCurrentTerm()) {
+                readRoundAcknowledgements.insert(message.from);
+            }
+        }
+
         updateLeaderCommitIndex();
+        processReadRound();
     }
     else {
 
         // The follower rejected this log position.
-        pendingRequestId.erase(message.from);
+                if (isReadConfirmation) {
+            pendingReadRequestIds.erase(message.from);
+        }
+
+pendingRequestId.erase(message.from);
         pendingSentIndex.erase(message.from);
         replicationDeadline.erase(message.from);
 
@@ -907,6 +1478,16 @@ void RaftServer::sendAppendEntries(int peerId) {
         std::chrono::milliseconds(REPLICATION_RETRY_MS);
 
     retryDeadline.erase(peerId);
+
+    // Tag this exact request as a read-round confirmation.
+    if (readRoundActive &&
+        readRoundTerm == node.getCurrentTerm() &&
+        readRoundAcknowledgements.find(peerId) ==
+            readRoundAcknowledgements.end()) {
+
+        pendingReadRequestIds[peerId] =
+            message.requestId;
+    }
 }
 
 // Send heartbeats to every peer.
@@ -983,6 +1564,32 @@ void RaftServer::updateLeaderCommitIndex() {
             // Verify that persistence succeeded.
             if (node.getCommitIndex() == index) {
 
+                // Complete client writes covered by the commit index.
+                auto pending = pendingClientWrites.begin();
+
+                while (pending != pendingClientWrites.end()) {
+
+                    if (pending->first > node.getCommitIndex()) {
+                        ++pending;
+                        continue;
+                    }
+
+                    ClientResponse response;
+
+                    response.requestId = pending->second.requestId;
+                    response.status = ClientStatus::SUCCESS;
+                    response.leaderId = nodeId;
+                    response.message =
+                        "Write committed by a Raft majority.";
+
+                    sendClientResponse(
+                        pending->second.clientSocket,
+                        response
+                    );
+
+                    pending = pendingClientWrites.erase(pending);
+                }
+
                 // Inform followers of the new commit index.
                 sendHeartbeats();
             }
@@ -1011,6 +1618,7 @@ void RaftServer::processTimers() {
                 pendingRequestId.erase(peer.nodeId);
                 pendingSentIndex.erase(peer.nodeId);
                 replicationDeadline.erase(peer.nodeId);
+                pendingReadRequestIds.erase(peer.nodeId);
 
                 // The next heartbeat will retry this request.
                 retryDeadline.erase(peer.nodeId);
@@ -1029,6 +1637,11 @@ void RaftServer::processTimers() {
                 sendAppendEntries(peer.nodeId);
             }
         }
+
+        // Retry or complete pending linearizable reads.
+
+        processReadRound();
+
 
         if (now >= heartbeatDeadline) {
             sendHeartbeats();
@@ -1052,6 +1665,8 @@ void RaftServer::run() {
     while (running) {
 
         processIncomingMessages();
+
+        processClientRequests();
 
         processTimers();
 
@@ -1089,6 +1704,12 @@ void RaftServer::run() {
             std::chrono::milliseconds(10)
         );
     }
+
+    // Notify clients whose writes were not committed before shutdown.
+    failPendingClientWrites(
+        ClientStatus::TIMEOUT,
+        "Raft server stopped before the request was committed."
+    );
 }
 
 // Return the node ID.

@@ -42,15 +42,18 @@ bool isValidState(const PersistentRaftState& state) {
 
     for (const LogEntry& entry : state.logEntries) {
 
+        const bool validOperation =
+            ((entry.operation == LogOperation::PUT ||
+              entry.operation == LogOperation::DELETE) &&
+             !entry.key.empty()) ||
+            (entry.operation == LogOperation::NOOP &&
+             entry.key.empty() &&
+             entry.value.empty());
+
         if (entry.index != expectedIndex ||
             entry.term > state.currentTerm ||
             entry.term < previousTerm ||
-            entry.key.empty()) {
-            return false;
-        }
-
-        if (entry.operation != LogOperation::PUT &&
-            entry.operation != LogOperation::DELETE) {
+            !validOperation) {
             return false;
         }
 
@@ -113,7 +116,9 @@ bool RaftStorage::save(
         const char* operation =
             entry.operation == LogOperation::PUT
                 ? "PUT"
-                : "DELETE";
+                : entry.operation == LogOperation::DELETE
+                    ? "DELETE"
+                    : "NOOP";
 
         file << entry.index << " "
              << entry.term << " "
@@ -284,6 +289,10 @@ bool RaftStorage::load(
         } else if (operation == "DELETE") {
 
             entry.operation = LogOperation::DELETE;
+
+        } else if (operation == "NOOP") {
+
+            entry.operation = LogOperation::NOOP;
 
         } else {
 

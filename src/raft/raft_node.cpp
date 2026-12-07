@@ -173,6 +173,10 @@ void RaftNode::applyCommittedEntries() {
 
             stateMachine.remove(entry.key);
 
+        } else if (entry.operation == LogOperation::NOOP) {
+
+            // NOOP advances the applied index without changing data.
+
         } else {
             return;
         }
@@ -221,12 +225,20 @@ bool RaftNode::appendLogEntry(const LogEntry& entry) {
         return false;
     }
 
-    if (entry.key.empty()) {
-        return false;
-    }
+    if (entry.operation == LogOperation::PUT ||
+        entry.operation == LogOperation::DELETE) {
 
-    if (entry.operation != LogOperation::PUT &&
-        entry.operation != LogOperation::DELETE) {
+        if (entry.key.empty()) {
+            return false;
+        }
+
+    } else if (entry.operation == LogOperation::NOOP) {
+
+        if (!entry.key.empty() || !entry.value.empty()) {
+            return false;
+        }
+
+    } else {
         return false;
     }
 
@@ -468,13 +480,19 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
 
     for (const LogEntry& entry : message.entries) {
 
+        const bool validOperation =
+            ((entry.operation == LogOperation::PUT ||
+              entry.operation == LogOperation::DELETE) &&
+             !entry.key.empty()) ||
+            (entry.operation == LogOperation::NOOP &&
+             entry.key.empty() &&
+             entry.value.empty());
+
         if (expectedIndex == 0 ||
             entry.index != expectedIndex ||
             entry.term > currentTerm ||
             entry.term < previousTerm ||
-            entry.key.empty() ||
-            (entry.operation != LogOperation::PUT &&
-             entry.operation != LogOperation::DELETE)) {
+            !validOperation) {
             return response;
         }
 

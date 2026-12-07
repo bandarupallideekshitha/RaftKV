@@ -1,4 +1,4 @@
-﻿
+
 #include <iostream>
 #include <stdexcept>
 #include <type_traits>
@@ -688,6 +688,34 @@ int main() {
 
     check("Last applied advances after DELETE",
           stateNode.getLastApplied() == 2);
+
+    LogEntry stateNoopEntry{
+        3, 1, LogOperation::NOOP, "", ""
+    };
+
+    check("Append internal NOOP entry",
+          stateNode.appendLogEntry(stateNoopEntry));
+
+    check("NOOP does not apply before commitment",
+          stateNode.getLastApplied() == 2);
+
+    stateNode.advanceCommitIndex(3);
+
+    check("Committed NOOP advances last applied",
+          stateNode.getLastApplied() == 3);
+
+    check("Committed NOOP does not create an empty key",
+          !stateNode.getValue("", storedValue));
+
+    check("Committed NOOP leaves deleted value absent",
+          !stateNode.getValue("name", storedValue));
+
+    LogEntry invalidNoop{
+        4, 1, LogOperation::NOOP, "invalid", ""
+    };
+
+    check("Reject NOOP containing a key",
+          !stateNode.appendLogEntry(invalidNoop));
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';

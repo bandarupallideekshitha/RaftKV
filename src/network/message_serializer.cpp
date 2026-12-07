@@ -148,11 +148,19 @@ bool validNodeId(int id) {
 }
 
 bool validLogEntry(const LogEntry& entry) {
+
+    const bool validOperation =
+        ((entry.operation == LogOperation::PUT ||
+          entry.operation == LogOperation::DELETE) &&
+         !entry.key.empty()) ||
+        (entry.operation == LogOperation::NOOP &&
+         entry.key.empty() &&
+         entry.value.empty());
+
     return entry.index > 0 &&
            entry.key.size() <= MAX_STRING_SIZE &&
            entry.value.size() <= MAX_STRING_SIZE &&
-           (entry.operation == LogOperation::PUT ||
-            entry.operation == LogOperation::DELETE) &&
+           validOperation &&
            entry.term > 0;
 }
 
@@ -175,7 +183,7 @@ bool readLogEntry(Reader& reader, LogEntry& entry) {
         !reader.readNumber(entry.term) ||
         !reader.readNumber(operation) ||
         operation > static_cast<std::uint8_t>(
-            LogOperation::DELETE
+            LogOperation::NOOP
         ) ||
         !reader.readString(entry.key) ||
         !reader.readString(entry.value)) {

@@ -8,7 +8,8 @@
 // Operations supported by RaftKV.
 enum class LogOperation {
     PUT,
-    DELETE
+    DELETE,
+    NOOP
 };
 
 // Represents one entry in the Raft log.

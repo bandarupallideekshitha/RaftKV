@@ -21,3 +21,9 @@ raftkv_data.txt
 
 # Independent Raft server runtime data
 node_*_raft_data.txt
+
+# Runtime logs
+*.log
+
+# Source and configuration backups
+*.bak

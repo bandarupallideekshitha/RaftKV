@@ -9,7 +9,7 @@ static constexpr std::uint32_t MAX_MESSAGE_SIZE =
     10 * 1024 * 1024;
 
 // Outgoing TCP timeout settings.
-static constexpr int CONNECT_TIMEOUT_MS = 1000;
+static constexpr int CONNECT_TIMEOUT_MS = 200;
 static constexpr int SEND_TIMEOUT_MS = 1000;
 
 // Print Windows socket errors.

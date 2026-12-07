@@ -15,6 +15,8 @@
 #include <variant>
 #include <vector>
 
+#include "client/client_message.h"
+#include "client/client_network.h"
 #include "network/tcp_network.h"
 #include "raft/raft_node.h"
 
@@ -33,6 +35,25 @@ using IncomingRaftMessage = std::variant<
     AppendEntriesResponseMessage
 >;
 
+// Holds a received client request and its open TCP connection.
+struct IncomingClientRequest {
+    ClientRequest request;
+    SOCKET clientSocket = INVALID_SOCKET;
+};
+
+// Holds a client waiting for its Raft write to be committed.
+struct PendingClientWrite {
+    SOCKET clientSocket = INVALID_SOCKET;
+    std::uint64_t requestId = 0;
+};
+
+// Holds a client waiting for a quorum-confirmed read.
+struct PendingClientRead {
+    SOCKET clientSocket = INVALID_SOCKET;
+    std::uint64_t requestId = 0;
+    std::string key;
+};
+
 // Runs one independent Raft node using real TCP communication.
 class RaftServer {
 private:
@@ -45,6 +66,9 @@ private:
     // TCP communication.
     TcpNetwork network;
 
+    // Separate TCP listener for application clients.
+    ClientNetwork clientNetwork;
+
     // Other nodes in the cluster.
     std::vector<RaftPeer> peers;
 
@@ -56,6 +80,15 @@ private:
 
     // Background thread for receiving TCP messages.
     std::thread receiverThread;
+
+    // Background thread for receiving client requests.
+    std::thread clientReceiverThread;
+
+    // Incoming client requests waiting for processing.
+    std::queue<IncomingClientRequest> incomingClientRequests;
+
+    // Protects the incoming client request queue.
+    std::mutex clientMessageMutex;
 
     // Controls whether the server is running.
     std::atomic<bool> running;
@@ -93,10 +126,31 @@ private:
     // Tracks when a failed replication attempt may be retried.
     std::map<int, Clock::time_point> retryDeadline;
 
+    // Client connections waiting for their log entries to commit.
+    std::map<std::uint64_t, PendingClientWrite> pendingClientWrites;
+
+    // Clients waiting for a fresh quorum confirmation before a GET.
+    std::vector<PendingClientRead> pendingClientReads;
+
+    // State of the currently active read-confirmation round.
+    bool readRoundActive = false;
+    std::uint64_t readRoundTerm = 0;
+    std::uint64_t readRoundCommitIndex = 0;
+    Clock::time_point readRoundDeadline;
+
+    // Fresh acknowledgements received during the active read round.
+    std::set<int> readRoundAcknowledgements;
+
+    // Exact AppendEntries request IDs associated with read confirmation.
+    std::map<int, std::uint64_t> pendingReadRequestIds;
     // Randomized election timeout generator.
     std::mt19937 randomEngine;
 
     void receiveMessages();
+
+    void receiveClientRequests();
+
+    void processClientRequests();
 
     void processIncomingMessages();
 
@@ -116,6 +170,7 @@ private:
     bool isKnownPeer(int peerId) const;
 
     void resetReplicationState();
+    bool appendLeaderNoOp();
 
     void handleRequestVote(
         const RequestVoteMessage& message
@@ -141,6 +196,26 @@ private:
 
     void updateLeaderCommitIndex();
 
+    void sendClientResponse(
+        SOCKET clientSocket,
+        const ClientResponse& response
+    );
+
+    void failPendingClientWrites(
+        ClientStatus status,
+        const std::string& message
+    );
+
+    void startOrJoinReadRound(const IncomingClientRequest& incoming);
+
+    void processReadRound();
+
+    void completePendingClientReads();
+
+    void failPendingClientReads(
+        ClientStatus status,
+        const std::string& message
+    );
 public:
 
     RaftServer(

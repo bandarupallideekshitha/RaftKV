@@ -1,4 +1,4 @@
-
+﻿
 cmake_minimum_required(VERSION 3.16)
 
 project(RaftKV VERSION 1.0 LANGUAGES CXX)
@@ -132,6 +132,8 @@ target_link_libraries(tcp_message_tests PRIVATE ws2_32)
 # Independent TCP-based Raft server
 add_library(raft_server
     src/raft/raft_server.cpp
+    src/client/client_network.cpp
+    src/client/client_serializer.cpp
     src/raft/raft_node.cpp
     src/network/tcp_network.cpp
     src/network/message_serializer.cpp
@@ -152,3 +154,55 @@ target_link_libraries(raft_server_node PRIVATE raft_server)
 set_target_properties(raft_server_node PROPERTIES
     OUTPUT_NAME raft_server
 )
+# RaftKV client message serialization tests
+add_executable(client_serializer_tests
+    tests/client_serializer_test.cpp
+    src/client/client_serializer.cpp
+)
+
+target_include_directories(client_serializer_tests PRIVATE include)
+
+# Client TCP networking tests
+add_executable(client_network_tests
+    tests/client_network_test.cpp
+    src/client/client_network.cpp
+)
+
+target_include_directories(client_network_tests PRIVATE include)
+target_link_libraries(client_network_tests PRIVATE ws2_32)
+
+# RaftKV command-line client
+add_executable(raftkv_client
+    src/client/client_main.cpp
+    src/client/client_network.cpp
+    src/client/client_serializer.cpp
+)
+
+target_include_directories(raftkv_client PRIVATE include)
+target_link_libraries(raftkv_client PRIVATE ws2_32)
+
+# Enable CTest and register all automated test suites
+enable_testing()
+
+set(RAFTKV_TEST_TARGETS
+    storage_tests
+    raft_node_tests
+    raft_cluster_tests
+    simulated_network_tests
+    raft_storage_tests
+    raft_node_persistence_tests
+    raft_cluster_recovery_tests
+    raft_full_cluster_recovery_tests
+    tcp_network_tests
+    message_serializer_tests
+    tcp_message_tests
+    client_serializer_tests
+    client_network_tests
+)
+
+foreach(test_target IN LISTS RAFTKV_TEST_TARGETS)
+    add_test(
+        NAME ${test_target}
+        COMMAND $<TARGET_FILE:${test_target}>
+    )
+endforeach()

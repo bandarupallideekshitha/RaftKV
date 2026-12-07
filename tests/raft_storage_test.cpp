@@ -71,6 +71,10 @@ int main() {
         3, 3, LogOperation::DELETE, "old key", ""
     });
 
+    originalState.logEntries.push_back({
+        4, 3, LogOperation::NOOP, "", ""
+    });
+
     check(
         "Save Raft state with multiple log entries",
         storage.save(originalState)
@@ -97,8 +101,8 @@ int main() {
 
     // Test 6: Verify log entries.
     check(
-        "Recover all three log entries",
-        recoveredState.logEntries.size() == 3
+        "Recover all four log entries",
+        recoveredState.logEntries.size() == 4
     );
 
     check(
@@ -119,6 +123,14 @@ int main() {
         "Recover DELETE operation",
         recoveredState.logEntries.size() >= 3 &&
         recoveredState.logEntries[2].operation == LogOperation::DELETE
+    );
+
+    check(
+        "Recover NOOP operation",
+        recoveredState.logEntries.size() >= 4 &&
+        recoveredState.logEntries[3].operation == LogOperation::NOOP &&
+        recoveredState.logEntries[3].key.empty() &&
+        recoveredState.logEntries[3].value.empty()
     );
 
     // Test 7: Reject an invalid state.
