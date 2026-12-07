@@ -1,4 +1,3 @@
-
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -28,6 +27,7 @@ int main() {
         "raftkv_cluster_recovery_test";
 
     std::error_code error;
+
     std::filesystem::remove_all(testDirectory, error);
 
     try {
@@ -172,6 +172,125 @@ int main() {
         failed++;
     }
 
+
+    // Test recovery after the current leader crashes.
+    const std::filesystem::path leaderCrashDirectory =
+        std::filesystem::temp_directory_path() /
+        "raftkv_leader_crash_recovery_test";
+
+    std::filesystem::remove_all(leaderCrashDirectory, error);
+
+    try {
+        RaftCluster cluster(3, leaderCrashDirectory.string());
+
+        bool elected = cluster.runElection(0);
+
+        check(
+            "Leader-crash scenario: elect initial leader",
+            elected &&
+            cluster.getNode(0).getState() == NodeState::LEADER
+        );
+
+        bool initialPut = cluster.submitCommand(
+            0, LogOperation::PUT, "before_crash", "saved_value"
+        );
+
+        check("Commit initial value before leader crash", initialPut);
+
+        cluster.crashNode(0);
+
+        bool oldLeaderRejectedWrite = !cluster.submitCommand(
+            0, LogOperation::PUT, "offline_write", "must_fail"
+        );
+
+        check(
+            "Unavailable old leader rejects client command",
+            oldLeaderRejectedWrite
+        );
+
+        bool replacementElected = cluster.runElection(1);
+
+        check(
+            "Remaining nodes elect a replacement leader",
+            replacementElected &&
+            cluster.getNode(1).getState() == NodeState::LEADER
+        );
+
+        bool failoverPut = cluster.submitCommand(
+            1, LogOperation::PUT, "during_failover", "new_leader_value"
+        );
+
+        check(
+            "Replacement leader commits with the remaining majority",
+            failoverPut
+        );
+
+        check(
+            "Offline old leader does not receive the failover entry",
+            cluster.getNode(0).getLastLogIndex() == 1
+        );
+
+        cluster.restartNode(0);
+
+        check(
+            "Old leader restarts as a follower",
+            cluster.getNode(0).getState() == NodeState::FOLLOWER
+        );
+
+        bool catchUpPut = cluster.submitCommand(
+            1, LogOperation::PUT, "after_restart", "replication_trigger"
+        );
+
+        check(
+            "Replacement leader commits after old leader restarts",
+            catchUpPut
+        );
+
+        check(
+            "Restarted old leader catches up with complete log",
+            cluster.getNode(0).getLastLogIndex() ==
+            cluster.getNode(1).getLastLogIndex()
+        );
+
+        check(
+            "Restarted old leader catches up with commit index",
+            cluster.getNode(0).getCommitIndex() ==
+            cluster.getNode(1).getCommitIndex()
+        );
+
+        std::string recoveredValue;
+
+        bool failoverValueFound =
+            cluster.getNode(0).getValue(
+                "during_failover", recoveredValue
+            );
+
+        check(
+            "Recover value committed while old leader was offline",
+            failoverValueFound &&
+            recoveredValue == "new_leader_value"
+        );
+
+        recoveredValue.clear();
+
+        bool finalValueFound =
+            cluster.getNode(0).getValue(
+                "after_restart", recoveredValue
+            );
+
+        check(
+            "Apply the replication-triggering value",
+            finalValueFound &&
+            recoveredValue == "replication_trigger"
+        );
+
+    } catch (const std::exception& exception) {
+        std::cout << "\n[LEADER CRASH ERROR] "
+                  << exception.what() << '\n';
+        failed++;
+    }
+
+    std::filesystem::remove_all(leaderCrashDirectory, error);
     std::filesystem::remove_all(testDirectory, error);
 
     std::cout << "\n===== Test Summary =====\n";
