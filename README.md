@@ -106,22 +106,22 @@ flowchart TB
 
 ```text
 RaftKV/
-â”œâ”€â”€ include/
-â”‚   â”œâ”€â”€ client/
-â”‚   â”œâ”€â”€ network/
-â”‚   â”œâ”€â”€ raft/
-â”‚   â””â”€â”€ storage/
-â”œâ”€â”€ src/
-â”‚   â”œâ”€â”€ client/
-â”‚   â”œâ”€â”€ core/
-â”‚   â”œâ”€â”€ network/
-â”‚   â”œâ”€â”€ raft/
-â”‚   â””â”€â”€ storage/
-â”œâ”€â”€ tests/
-â”œâ”€â”€ benchmarks/
-â”œâ”€â”€ docs/
-â”œâ”€â”€ CMakeLists.txt
-â””â”€â”€ README.md
+|-- include/
+|   |-- client/
+|   |-- network/
+|   |-- raft/
+|   `-- storage/
+|-- src/
+|   |-- client/
+|   |-- core/
+|   |-- network/
+|   |-- raft/
+|   `-- storage/
+|-- tests/
+|-- benchmarks/
+|-- docs/
+|-- CMakeLists.txt
+`-- README.md
 ```
 
 ## Build Instructions
@@ -159,19 +159,19 @@ cmake --build build -j4
 
 Open three separate PowerShell terminals in the project directory.
 
-**Terminal 1 â€” Node 1**
+**Terminal 1 - Node 1**
 
 ```powershell
 .\build\raft_server.exe 1
 ```
 
-**Terminal 2 â€” Node 2**
+**Terminal 2 - Node 2**
 
 ```powershell
 .\build\raft_server.exe 2
 ```
 
-**Terminal 3 â€” Node 3**
+**Terminal 3 - Node 3**
 
 ```powershell
 .\build\raft_server.exe 3
@@ -185,19 +185,19 @@ The cluster uses ports 5001, 5002, and 5003 for Raft communication, and ports 60
 
 Run client commands from another PowerShell terminal.
 
-### PUT â€” Store a value
+### PUT - Store a value
 
 ```powershell
 .\build\raftkv_client.exe 1 PUT username developer
 ```
 
-### GET â€” Retrieve a value
+### GET - Retrieve a value
 
 ```powershell
 .\build\raftkv_client.exe 2 GET username
 ```
 
-### DELETE â€” Remove a value
+### DELETE - Remove a value
 
 ```powershell
 .\build\raftkv_client.exe 3 DELETE username
@@ -207,7 +207,7 @@ The client communicates with the selected node and can redirect requests to the 
 
 ## Automated Testing
 
-RaftKV includes 13 registered automated test suites covering:
+RaftKV includes 14 registered automated test suites covering:
 
 - Key-value storage
 - Raft node behavior
@@ -222,6 +222,19 @@ RaftKV includes 13 registered automated test suites covering:
 - TCP message handling
 - Client serialization
 - Client networking
+- Network partition and recovery
+
+
+### Network Partition and Recovery Test
+
+The partition test uses the in-memory `SimulatedNetwork` through `RaftCluster`; it does not simulate a real TCP network partition.
+
+It verifies that:
+- An isolated minority node cannot commit a new write.
+- The connected majority can elect a leader and commit a write.
+- After network links are restored, the isolated node catches up.
+- The reconnected node reaches the leader's log index and commit index.
+- The majority-committed value is available, while the minority-only uncommitted value is not applied.
 
 Run all registered tests:
 
