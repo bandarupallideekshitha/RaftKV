@@ -207,7 +207,7 @@ The client communicates with the selected node and can redirect requests to the 
 
 ## Automated Testing
 
-RaftKV includes 14 registered automated test suites covering:
+RaftKV includes 16 registered automated test suites covering:
 
 - Key-value storage
 - Raft node behavior
@@ -223,6 +223,8 @@ RaftKV includes 14 registered automated test suites covering:
 - Client serialization
 - Client networking
 - Network partition and recovery
+- Randomized network partition and recovery
+- Randomized node crash and recovery
 
 
 ### Network Partition and Recovery Test
@@ -246,9 +248,10 @@ ctest --test-dir build --output-on-failure
 
 | Metric | Result |
 |---|---:|
-| Registered test suites | 15 |
-| Passed | 15 |
+| Registered test suites | 16 |
+| Passed | 16 |
 | Failed | 0 |
+| Total time | 3.58 seconds |
 | Build | Successful |
 
 These results reflect the latest verified development run and should be updated after future changes.
@@ -303,10 +306,10 @@ Both Node 1 and Node 3 contained the following persisted log entry:
 
 ### Latest Automated Test Results
 
-- Registered test suites: 15
-- Passed: 15
+- Registered test suites: 16
+- Passed: 16
 - Failed: 0
-- Total time: 2.85 seconds
+- Total time: 3.58 seconds
 
 These results reflect the latest verified development run and should be updated after future changes.
 
@@ -321,6 +324,19 @@ These results reflect the latest verified development run and should be updated 
 - Verified that reconnected nodes apply recovered committed values
 
 These tests use the in-memory simulated network, not real TCP network partitions.
+
+### Randomized Node Crash and Recovery Testing
+
+- 30 deterministic randomized scenarios using seed 20261207
+- 273 checks passed; 0 failed
+- Verified that the remaining majority can continue committing writes during a node crash
+- Verified replacement leader election when the crashed node was the leader
+- Verified persistent state recovery after restarting a node
+- Verified recovery of committed writes made while the node was offline
+- Verified post-restart replication and catch-up
+- Verified log convergence and commit-index consistency across all three nodes
+
+These tests use the in-memory `RaftCluster` and `SimulatedNetwork` crash/restart mechanisms. They do not simulate terminating and restarting actual operating-system server processes.
 
 ## Project Status
 

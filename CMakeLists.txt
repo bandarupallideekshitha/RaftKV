@@ -117,6 +117,18 @@ add_executable(raft_cluster_randomized_tests
 
 target_include_directories(raft_cluster_randomized_tests PRIVATE include)
 
+# Randomized Raft node crash and persistent recovery tests
+add_executable(raft_cluster_crash_recovery_tests
+    tests/raft_cluster_crash_recovery_test.cpp
+    src/raft/raft_cluster.cpp
+    src/raft/raft_node.cpp
+    src/network/simulated_network.cpp
+    src/storage/key_value_store.cpp
+    src/storage/raft_storage.cpp
+)
+
+target_include_directories(raft_cluster_crash_recovery_tests PRIVATE include)
+
 # Full Raft cluster restart recovery tests
 add_executable(raft_full_cluster_recovery_tests
     tests/raft_full_cluster_recovery_test.cpp
@@ -217,6 +229,7 @@ set(RAFTKV_TEST_TARGETS
     raft_cluster_recovery_tests
     raft_cluster_partition_tests
     raft_cluster_randomized_tests
+    raft_cluster_crash_recovery_tests
     raft_full_cluster_recovery_tests
     tcp_network_tests
     message_serializer_tests
