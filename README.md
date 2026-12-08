@@ -250,10 +250,10 @@ ctest --test-dir build --output-on-failure
 
 | Metric | Result |
 |---|---:|
-| Registered test suites | 18 |
-| Passed | 18 |
+| Registered test suites | 22 |
+| Passed | 22 |
 | Failed | 0 |
-| Total time | 16.38 seconds |
+| Total time | 37.44 seconds |
 | Build | Successful |
 
 These results reflect the latest verified development run and should be updated after future changes.
@@ -308,10 +308,10 @@ Both Node 1 and Node 3 contained the following persisted log entry:
 
 ### Latest Automated Test Results
 
-- Registered test suites: 18
-- Passed: 18
+- Registered test suites: 22
+- Passed: 22
 - Failed: 0
-- Total time: 16.38 seconds
+- Total time: 37.44 seconds
 
 These results reflect the latest verified development run and should be updated after future changes.
 
@@ -340,6 +340,19 @@ These tests use the in-memory simulated network, not real TCP network partitions
 
 These tests use the in-memory `RaftCluster` and `SimulatedNetwork` crash/restart mechanisms. They do not simulate terminating and restarting actual operating-system server processes.
 
+### Actual Windows Process Crash and Restart Testing
+
+- Started three independent Windows server processes using `CreateProcessW`
+- Forcefully terminated the elected leader using `TerminateProcess`
+- Verified that the surviving majority elected a replacement leader
+- Verified that the cluster committed another write while the original leader was offline
+- Restarted the crashed process using its original persistent state file
+- Verified that the restarted node could read committed data
+- Verified that all three nodes recovered both committed client requests exactly once
+- Verified matching persisted state: term 2, commit index 4, and 4 log entries on each node
+- Registered as an automated CTest integration test
+
+This test exercises actual operating-system process termination and restart on Windows, rather than an in-memory simulated crash.
 ## Project Status
 
 RaftKV is an actively developed educational distributed-systems project. Its goal is to explore the engineering challenges involved in building a reliable distributed key-value database.

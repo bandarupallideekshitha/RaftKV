@@ -189,6 +189,12 @@ target_link_libraries(raft_server_node PRIVATE raft_server)
 set_target_properties(raft_server_node PROPERTIES
     OUTPUT_NAME raft_server
 )
+# Independent server process used by Windows crash/restart integration tests
+add_executable(raft_process_server
+    tests/raft_process_server_main.cpp
+)
+
+target_link_libraries(raft_process_server PRIVATE raft_server)
 # RaftKV client message serialization tests
 add_executable(client_serializer_tests
     tests/client_serializer_test.cpp
@@ -255,6 +261,23 @@ add_executable(raftkv_client
 target_include_directories(raftkv_client PRIVATE include)
 target_link_libraries(raftkv_client PRIVATE ws2_32)
 
+# Actual Windows process crash and restart integration test
+add_executable(raft_process_crash_recovery_tests
+    tests/raft_process_crash_recovery_test.cpp
+    src/client/client_request_executor.cpp
+)
+
+target_include_directories(
+    raft_process_crash_recovery_tests PRIVATE include
+)
+
+target_link_libraries(
+    raft_process_crash_recovery_tests PRIVATE raft_server
+)
+
+add_dependencies(
+    raft_process_crash_recovery_tests raft_process_server
+)
 # Enable CTest and register all automated test suites
 enable_testing()
 
@@ -280,6 +303,7 @@ set(RAFTKV_TEST_TARGETS
     raft_server_pending_dedup_tests
     raft_server_leader_failure_tests
     raft_server_tcp_partition_tests
+    raft_process_crash_recovery_tests
 )
 
 foreach(test_target IN LISTS RAFTKV_TEST_TARGETS)
