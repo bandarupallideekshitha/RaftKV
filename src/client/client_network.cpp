@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 #include <limits>
+#include <chrono>
 
 namespace {
 
@@ -37,24 +38,32 @@ bool sendAll(
     return true;
 }
 
-// Receives all bytes, using a timeout for each wait.
+// Receives all bytes before one absolute deadline.
 bool receiveAllWithTimeout(
     SOCKET socketHandle,
     char* data,
     int length,
-    int timeoutMilliseconds
+    const std::chrono::steady_clock::time_point& deadline
 ) {
     int totalReceived = 0;
 
     while (totalReceived < length) {
+        auto remaining =
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                deadline - std::chrono::steady_clock::now()
+            ).count();
+
+        if (remaining <= 0) {
+            return false;
+        }
+
         fd_set readSet;
         FD_ZERO(&readSet);
         FD_SET(socketHandle, &readSet);
 
         timeval timeout{};
-        timeout.tv_sec = timeoutMilliseconds / 1000;
-        timeout.tv_usec =
-            (timeoutMilliseconds % 1000) * 1000;
+        timeout.tv_sec = static_cast<long>(remaining / 1000000);
+        timeout.tv_usec = static_cast<long>(remaining % 1000000);
 
         int ready = select(
             0,
@@ -126,13 +135,17 @@ bool receiveFramedMessage(
 ) {
     message.clear();
 
+    const auto deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(timeoutMilliseconds);
+
     std::uint32_t networkLength = 0;
 
     if (!receiveAllWithTimeout(
             socketHandle,
             reinterpret_cast<char*>(&networkLength),
             sizeof(networkLength),
-            timeoutMilliseconds
+            deadline
         )) {
         return false;
     }
@@ -150,7 +163,7 @@ bool receiveFramedMessage(
             socketHandle,
             message.data(),
             static_cast<int>(messageLength),
-            timeoutMilliseconds
+            deadline
         )) {
         message.clear();
         return false;
