@@ -276,8 +276,6 @@ These results reflect the latest verified development run and should be updated 
 
 ## Future Improvements
 
-- Snapshotting and log compaction
-- Performance benchmarking under different workloads
 - Improved observability and metrics
 - More extensive fault-injection testing
 - Client request retry and timeout improvements
@@ -385,7 +383,16 @@ RaftKV implements snapshotting and log compaction to prevent the Raft log from g
 - Discards an incompatible suffix when the snapshot boundary conflicts with the follower's log.
 - Resumes normal AppendEntries replication after successful snapshot installation.
 
-Snapshot messages currently have a 10 MiB maximum serialized size. Snapshot chunking for larger snapshots is a future improvement.
+### Chunked Snapshot Transfer
+
+- Splits serialized snapshots into chunks of up to 1 MiB.
+- Supports complete snapshots up to 512 MiB, across at most 512 chunks.
+- Uses a 64-bit FNV-1a checksum to validate the reassembled snapshot.
+- Uses chunk acknowledgements and retry handling to support interrupted transfers.
+- Installs and persists the complete snapshot before acknowledging successful completion.
+- Resumes normal log replication after the follower confirms installation.
+
+The 10 MiB TCP frame limit remains unchanged; chunking allows larger snapshots to be transferred as multiple individual messages.
 
 ### Snapshot Testing
 
@@ -393,7 +400,9 @@ Snapshot messages currently have a 10 MiB maximum serialized size. Snapshot chun
 - Tests snapshot creation, log compaction, and preservation of remaining entries.
 - Tests snapshot installation, suffix preservation, and conflicting-log replacement.
 - Tests snapshot message serialization and TCP message exchange.
-- Tests real TCP snapshot transfer to a lagging follower during network partition recovery.
+- Tests real TCP chunked snapshot transfer to a lagging follower during network partition recovery.
+- Verifies a snapshot larger than 1 MiB is transferred in multiple chunks (3 chunks in the integration test).
+- Verifies recovered key-value data and client deduplication history after installation.
 - Full automated test suite: 22/22 tests passed in the latest verified run.
 ## Project Status
 

@@ -34,7 +34,34 @@ using IncomingRaftMessage = std::variant<
     AppendEntriesMessage,
     AppendEntriesResponseMessage,
     InstallSnapshotMessage,
-    InstallSnapshotResponseMessage>;
+    InstallSnapshotResponseMessage,
+    InstallSnapshotChunkMessage,
+    InstallSnapshotChunkResponseMessage>;
+
+struct IncomingSnapshotTransfer {
+    std::uint64_t transferId = 0;
+    std::uint64_t lastIncludedIndex = 0;
+    std::uint64_t lastIncludedTerm = 0;
+    std::uint64_t totalSize = 0;
+    std::uint64_t checksum = 0;
+    std::uint32_t totalChunks = 0;
+    std::vector<std::vector<char>> chunks;
+    std::vector<bool> received;
+    std::uint32_t receivedCount = 0;
+    std::uint64_t receivedBytes = 0;
+    bool installed = false;
+};
+
+struct OutgoingSnapshotTransfer {
+    std::uint64_t transferId = 0;
+    std::uint64_t lastIncludedIndex = 0;
+    std::uint64_t lastIncludedTerm = 0;
+    std::uint64_t checksum = 0;
+    std::uint32_t totalChunks = 0;
+    std::uint32_t nextChunkIndex = 0;
+    std::vector<char> payload;
+    std::chrono::steady_clock::time_point deadline;
+};
 
 // Holds a received client request and its open TCP connection.
 struct IncomingClientRequest {
@@ -117,6 +144,9 @@ private:
     // Identifies each new AppendEntries request.
     std::uint64_t nextRequestId;
 
+    // Identifies each chunked snapshot transfer.
+    std::uint64_t nextSnapshotTransferId = 1;
+
     // Identifies the current known leader.
     int leaderId;
 
@@ -131,6 +161,12 @@ private:
 
     // Tracks when a failed replication attempt may be retried.
     std::map<int, Clock::time_point> retryDeadline;
+
+    // Snapshot transfers currently being sent to followers.
+    std::map<int, OutgoingSnapshotTransfer> outgoingSnapshotTransfers;
+
+    // Snapshot transfers currently being assembled from leaders.
+    std::map<int, IncomingSnapshotTransfer> incomingSnapshotTransfers;
 
     // Client connections waiting for their log entries to commit.
     std::map<std::uint64_t, PendingClientWrite> pendingClientWrites;
@@ -200,6 +236,16 @@ private:
     void handleInstallSnapshotResponse(
         const InstallSnapshotResponseMessage& message
     );
+
+    void handleInstallSnapshotChunk(
+        const InstallSnapshotChunkMessage& message
+    );
+
+    void handleInstallSnapshotChunkResponse(
+        const InstallSnapshotChunkResponseMessage& message
+    );
+
+    void sendSnapshotChunk(int peerId);
 
     void sendVoteRequests();
 

@@ -2,6 +2,7 @@
 
 #include "network/message_serializer.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <type_traits>
 #include <set>
@@ -17,6 +18,12 @@ constexpr std::uint32_t APPEND_ENTRIES = 3;
 constexpr std::uint32_t APPEND_ENTRIES_RESPONSE = 4;
 constexpr std::uint32_t INSTALL_SNAPSHOT = 5;
 constexpr std::uint32_t INSTALL_SNAPSHOT_RESPONSE = 6;
+constexpr std::uint32_t INSTALL_SNAPSHOT_CHUNK = 7;
+constexpr std::uint32_t INSTALL_SNAPSHOT_CHUNK_RESPONSE = 8;
+
+constexpr std::size_t MAX_CHUNK_PAYLOAD = 1024 * 1024;
+constexpr std::uint64_t MAX_SNAPSHOT_PAYLOAD = 512ULL * 1024 * 1024;
+constexpr std::uint32_t MAX_SNAPSHOT_CHUNKS = 512;
 
 constexpr std::uint32_t MAX_ENTRIES = 100000;
 constexpr std::uint32_t MAX_STRING_SIZE = 1024 * 1024;
@@ -56,6 +63,14 @@ public:
 
     void writeBool(bool value) {
         writeNumber<std::uint8_t>(value ? 1 : 0);
+    }
+
+    void writeBytes(const std::vector<char>& value) {
+        writeNumber<std::uint32_t>(
+            static_cast<std::uint32_t>(value.size())
+        );
+
+        data.insert(data.end(), value.begin(), value.end());
     }
 };
 
@@ -120,6 +135,28 @@ public:
         }
 
         value = number == 1;
+        return true;
+    }
+
+    bool readBytes(
+        std::vector<char>& value,
+        std::size_t maxSize
+    ) {
+        std::uint32_t length = 0;
+
+        if (!readNumber(length) ||
+            length > maxSize ||
+            position > data.size() ||
+            length > data.size() - position) {
+            return false;
+        }
+
+        value.assign(
+            data.begin() + position,
+            data.begin() + position + length
+        );
+
+        position += length;
         return true;
     }
 
@@ -340,6 +377,18 @@ bool readSnapshot(Reader& reader, RaftSnapshot& snapshot) {
 
     snapshot = std::move(result);
     return true;
+}
+
+
+std::uint64_t snapshotChecksum(const std::vector<char>& data) {
+    std::uint64_t hash = 14695981039346656037ULL;
+
+    for (unsigned char byte : data) {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+
+    return hash;
 }
 
 } // namespace
@@ -665,6 +714,242 @@ bool MessageSerializer::deserialize(
         result.term == 0 ||
         result.requestId == 0 ||
         (result.success && result.lastIncludedIndex == 0)) {
+        return false;
+    }
+
+    message = result;
+    return true;
+}
+
+
+std::vector<char> MessageSerializer::serializeSnapshotPayload(
+    const RaftSnapshot& snapshot
+) {
+    if (!validSnapshot(snapshot)) {
+        return {};
+    }
+
+    Writer writer;
+    writeSnapshot(writer, snapshot);
+
+    if (writer.data.empty() ||
+        writer.data.size() > MAX_SNAPSHOT_PAYLOAD) {
+        return {};
+    }
+
+    return std::move(writer.data);
+}
+
+bool MessageSerializer::deserializeSnapshotPayload(
+    const std::vector<char>& data,
+    RaftSnapshot& snapshot
+) {
+    if (data.empty() ||
+        data.size() > MAX_SNAPSHOT_PAYLOAD) {
+        return false;
+    }
+
+    Reader reader(data);
+    RaftSnapshot result;
+
+    if (!readSnapshot(reader, result) ||
+        !reader.finished()) {
+        return false;
+    }
+
+    snapshot = std::move(result);
+    return true;
+}
+
+
+std::vector<char> MessageSerializer::serialize(
+    const InstallSnapshotChunkMessage& message
+) {
+    if (!validNodeId(message.from) ||
+        !validNodeId(message.to) ||
+        message.term == 0 ||
+        message.transferId == 0 ||
+        message.lastIncludedIndex == 0 ||
+        message.lastIncludedTerm == 0 ||
+        message.totalSize == 0 ||
+        message.totalSize > MAX_SNAPSHOT_PAYLOAD ||
+        message.totalChunks == 0 ||
+        message.totalChunks > MAX_SNAPSHOT_CHUNKS ||
+        message.chunkIndex >= message.totalChunks ||
+        message.payload.empty() ||
+        message.payload.size() > MAX_CHUNK_PAYLOAD) {
+        return {};
+    }
+
+    const std::uint64_t expectedChunks =
+        (message.totalSize + MAX_CHUNK_PAYLOAD - 1) /
+        MAX_CHUNK_PAYLOAD;
+
+    const std::uint64_t offset =
+        static_cast<std::uint64_t>(message.chunkIndex) *
+        MAX_CHUNK_PAYLOAD;
+
+    if (message.totalChunks != expectedChunks ||
+        offset >= message.totalSize) {
+        return {};
+    }
+
+    const std::uint64_t expectedPayloadSize =
+        std::min<std::uint64_t>(
+            MAX_CHUNK_PAYLOAD,
+            message.totalSize - offset
+        );
+
+    if (message.payload.size() != expectedPayloadSize) {
+        return {};
+    }
+
+    Writer writer;
+    writeHeader(writer, INSTALL_SNAPSHOT_CHUNK);
+
+    writer.writeNumber<std::int32_t>(message.from);
+    writer.writeNumber<std::int32_t>(message.to);
+    writer.writeNumber(message.term);
+    writer.writeNumber(message.transferId);
+    writer.writeNumber(message.lastIncludedIndex);
+    writer.writeNumber(message.lastIncludedTerm);
+    writer.writeNumber(message.chunkIndex);
+    writer.writeNumber(message.totalChunks);
+    writer.writeNumber(message.totalSize);
+    writer.writeNumber(message.checksum);
+    writer.writeBytes(message.payload);
+
+    if (writer.data.size() > MAX_MESSAGE_SIZE) {
+        return {};
+    }
+
+    return std::move(writer.data);
+}
+
+bool MessageSerializer::deserialize(
+    const std::vector<char>& data,
+    InstallSnapshotChunkMessage& message
+) {
+    if (data.empty() || data.size() > MAX_MESSAGE_SIZE) {
+        return false;
+    }
+
+    Reader reader(data);
+    InstallSnapshotChunkMessage result{};
+
+    if (!readHeader(reader, INSTALL_SNAPSHOT_CHUNK) ||
+        !reader.readNumber(result.from) ||
+        !reader.readNumber(result.to) ||
+        !reader.readNumber(result.term) ||
+        !reader.readNumber(result.transferId) ||
+        !reader.readNumber(result.lastIncludedIndex) ||
+        !reader.readNumber(result.lastIncludedTerm) ||
+        !reader.readNumber(result.chunkIndex) ||
+        !reader.readNumber(result.totalChunks) ||
+        !reader.readNumber(result.totalSize) ||
+        !reader.readNumber(result.checksum) ||
+        !reader.readBytes(result.payload, MAX_CHUNK_PAYLOAD) ||
+        !reader.finished() ||
+        !validNodeId(result.from) ||
+        !validNodeId(result.to) ||
+        result.term == 0 ||
+        result.transferId == 0 ||
+        result.lastIncludedIndex == 0 ||
+        result.lastIncludedTerm == 0 ||
+        result.totalSize == 0 ||
+        result.totalSize > MAX_SNAPSHOT_PAYLOAD ||
+        result.totalChunks == 0 ||
+        result.totalChunks > MAX_SNAPSHOT_CHUNKS ||
+        result.chunkIndex >= result.totalChunks ||
+        result.payload.empty()) {
+        return false;
+    }
+
+    const std::uint64_t expectedChunks =
+        (result.totalSize + MAX_CHUNK_PAYLOAD - 1) /
+        MAX_CHUNK_PAYLOAD;
+
+    const std::uint64_t offset =
+        static_cast<std::uint64_t>(result.chunkIndex) *
+        MAX_CHUNK_PAYLOAD;
+
+    if (result.totalChunks != expectedChunks ||
+        offset >= result.totalSize) {
+        return false;
+    }
+
+    const std::uint64_t expectedPayloadSize =
+        std::min<std::uint64_t>(
+            MAX_CHUNK_PAYLOAD,
+            result.totalSize - offset
+        );
+
+    if (result.payload.size() != expectedPayloadSize) {
+        return false;
+    }
+
+    message = std::move(result);
+    return true;
+}
+
+std::vector<char> MessageSerializer::serialize(
+    const InstallSnapshotChunkResponseMessage& message
+) {
+    if (!validNodeId(message.from) ||
+        !validNodeId(message.to) ||
+        message.term == 0 ||
+        message.transferId == 0 ||
+        message.chunkIndex >= MAX_SNAPSHOT_CHUNKS ||
+        (message.complete && !message.success) ||
+        (message.complete && message.lastIncludedIndex == 0) ||
+        (!message.complete && message.lastIncludedIndex != 0)) {
+        return {};
+    }
+
+    Writer writer;
+    writeHeader(writer, INSTALL_SNAPSHOT_CHUNK_RESPONSE);
+
+    writer.writeNumber<std::int32_t>(message.from);
+    writer.writeNumber<std::int32_t>(message.to);
+    writer.writeNumber(message.term);
+    writer.writeNumber(message.transferId);
+    writer.writeNumber(message.chunkIndex);
+    writer.writeBool(message.success);
+    writer.writeBool(message.complete);
+    writer.writeNumber(message.lastIncludedIndex);
+
+    return std::move(writer.data);
+}
+
+bool MessageSerializer::deserialize(
+    const std::vector<char>& data,
+    InstallSnapshotChunkResponseMessage& message
+) {
+    if (data.empty() || data.size() > MAX_MESSAGE_SIZE) {
+        return false;
+    }
+
+    Reader reader(data);
+    InstallSnapshotChunkResponseMessage result{};
+
+    if (!readHeader(reader, INSTALL_SNAPSHOT_CHUNK_RESPONSE) ||
+        !reader.readNumber(result.from) ||
+        !reader.readNumber(result.to) ||
+        !reader.readNumber(result.term) ||
+        !reader.readNumber(result.transferId) ||
+        !reader.readNumber(result.chunkIndex) ||
+        !reader.readBool(result.success) ||
+        !reader.readBool(result.complete) ||
+        !reader.readNumber(result.lastIncludedIndex) ||
+        !reader.finished() ||
+        !validNodeId(result.from) ||
+        !validNodeId(result.to) ||
+        result.term == 0 ||
+        result.transferId == 0 ||
+        result.chunkIndex >= MAX_SNAPSHOT_CHUNKS ||
+        (result.complete && !result.success) ||
+        (result.complete && result.lastIncludedIndex == 0) ||
+        (!result.complete && result.lastIncludedIndex != 0)) {
         return false;
     }
 

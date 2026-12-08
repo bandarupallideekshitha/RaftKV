@@ -68,6 +68,35 @@ public:
         const std::vector<char>& data,
         InstallSnapshotResponseMessage& message
     );
+
+    // Snapshot payload encoding, without an outer network message header.
+    static std::vector<char> serializeSnapshotPayload(
+        const RaftSnapshot& snapshot
+    );
+
+    static bool deserializeSnapshotPayload(
+        const std::vector<char>& data,
+        RaftSnapshot& snapshot
+    );
+
+    // Chunked snapshot transfer messages.
+    static std::vector<char> serialize(
+        const InstallSnapshotChunkMessage& message
+    );
+
+    static bool deserialize(
+        const std::vector<char>& data,
+        InstallSnapshotChunkMessage& message
+    );
+
+    static std::vector<char> serialize(
+        const InstallSnapshotChunkResponseMessage& message
+    );
+
+    static bool deserialize(
+        const std::vector<char>& data,
+        InstallSnapshotChunkResponseMessage& message
+    );
 };
 
 #endif

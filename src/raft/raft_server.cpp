@@ -29,6 +29,25 @@ constexpr int READ_INDEX_TIMEOUT_MS = 1000;
 // Compact the log after this many remaining entries.
 constexpr std::size_t SNAPSHOT_LOG_THRESHOLD = 100;
 
+// Snapshot transfer limits.
+constexpr std::size_t SNAPSHOT_CHUNK_SIZE = 1024 * 1024;
+constexpr std::uint64_t MAX_SNAPSHOT_PAYLOAD = 512ULL * 1024 * 1024;
+constexpr int SNAPSHOT_CHUNK_RETRY_MS = 500;
+
+// Calculate FNV-1a 64-bit checksum.
+std::uint64_t calculateSnapshotChecksum(
+    const std::vector<char>& data
+) {
+    std::uint64_t hash = 14695981039346656037ULL;
+
+    for (unsigned char byte : data) {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+
+    return hash;
+}
+
 } // namespace
 
 // Constructor.
@@ -117,6 +136,10 @@ void RaftServer::resetReplicationState() {
 
     replicationDeadline.clear();
     retryDeadline.clear();
+
+    // Discard transfers belonging to the previous leadership or term.
+    outgoingSnapshotTransfers.clear();
+    incomingSnapshotTransfers.clear();
 
     nextRequestId = 1;
 }
@@ -309,6 +332,24 @@ void RaftServer::receiveMessages() {
                 validMessage = true;
             }
         }
+        if (!validMessage) {
+            InstallSnapshotChunkMessage snapshotChunk;
+
+            if (MessageSerializer::deserialize(data, snapshotChunk)) {
+                incoming = std::move(snapshotChunk);
+                validMessage = true;
+            }
+        }
+
+        if (!validMessage) {
+            InstallSnapshotChunkResponseMessage snapshotChunkResponse;
+
+            if (MessageSerializer::deserialize(data, snapshotChunkResponse)) {
+                incoming = std::move(snapshotChunkResponse);
+                validMessage = true;
+            }
+        }
+
         if (!validMessage) {
             continue;
         }
@@ -936,6 +977,16 @@ void RaftServer::processIncomingMessages() {
                     std::is_same_v<T, InstallSnapshotResponseMessage>
                 ) {
                     handleInstallSnapshotResponse(currentMessage);
+                }
+                else if constexpr (
+                    std::is_same_v<T, InstallSnapshotChunkMessage>
+                ) {
+                    handleInstallSnapshotChunk(currentMessage);
+                }
+                else if constexpr (
+                    std::is_same_v<T, InstallSnapshotChunkResponseMessage>
+                ) {
+                    handleInstallSnapshotChunkResponse(currentMessage);
                 }
 
             },
@@ -1624,12 +1675,309 @@ pendingRequestId.erase(message.from);
     }
 }
 
-// Send a snapshot to a follower behind the compacted log.
+// Send one chunk of an outgoing snapshot transfer.
+// Receive and assemble a chunked snapshot from a leader.
+void RaftServer::handleInstallSnapshotChunk(
+    const InstallSnapshotChunkMessage& message
+) {
+    if (message.to != nodeId ||
+        message.from <= 0 ||
+        message.from == nodeId ||
+        !isKnownPeer(message.from) ||
+        message.term == 0 ||
+        message.transferId == 0) {
+        return;
+    }
+
+    auto acknowledge = [&](bool success, bool complete) {
+        InstallSnapshotChunkResponseMessage response{};
+        response.from = nodeId;
+        response.to = message.from;
+        response.term = node.getCurrentTerm();
+        response.transferId = message.transferId;
+        response.chunkIndex = message.chunkIndex;
+        response.success = success;
+        response.complete = complete;
+        response.lastIncludedIndex =
+            complete ? message.lastIncludedIndex : 0;
+
+        auto data = MessageSerializer::serialize(response);
+        if (!data.empty()) {
+            sendMessage(message.from, data);
+        }
+    };
+
+    if (message.term < node.getCurrentTerm()) {
+        acknowledge(false, false);
+        return;
+    }
+
+    if (message.lastIncludedIndex == 0 ||
+        message.lastIncludedTerm == 0 ||
+        message.lastIncludedTerm > message.term ||
+        message.totalSize == 0 ||
+        message.totalSize > MAX_SNAPSHOT_PAYLOAD ||
+        message.totalChunks == 0 ||
+        message.totalChunks > 512 ||
+        message.chunkIndex >= message.totalChunks ||
+        message.payload.empty() ||
+        message.payload.size() > SNAPSHOT_CHUNK_SIZE) {
+        acknowledge(false, false);
+        return;
+    }
+
+    const std::uint64_t expectedChunks =
+        (message.totalSize + SNAPSHOT_CHUNK_SIZE - 1) /
+        SNAPSHOT_CHUNK_SIZE;
+
+    const std::uint64_t offset =
+        static_cast<std::uint64_t>(message.chunkIndex) *
+        SNAPSHOT_CHUNK_SIZE;
+
+    if (expectedChunks != message.totalChunks ||
+        offset >= message.totalSize) {
+        acknowledge(false, false);
+        return;
+    }
+
+    const std::size_t expectedSize =
+        static_cast<std::size_t>(
+            std::min<std::uint64_t>(
+                SNAPSHOT_CHUNK_SIZE,
+                message.totalSize - offset
+            )
+        );
+
+    if (message.payload.size() != expectedSize) {
+        acknowledge(false, false);
+        return;
+    }
+
+    const std::uint64_t previousTerm = node.getCurrentTerm();
+    const NodeState previousState = node.getState();
+
+    try {
+        node.becomeFollower(message.term);
+    }
+    catch (const std::exception& error) {
+        std::cerr << "[Node " << nodeId
+                  << "] Snapshot term update failed: "
+                  << error.what() << std::endl;
+        acknowledge(false, false);
+        return;
+    }
+
+    resetElectionDeadline();
+    votesReceived.clear();
+
+    if (previousState == NodeState::LEADER) {
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+    }
+
+    if (previousState == NodeState::LEADER ||
+        node.getCurrentTerm() != previousTerm) {
+        resetReplicationState();
+    }
+
+    leaderId = message.from;
+
+    auto it = incomingSnapshotTransfers.find(message.from);
+
+    if (it == incomingSnapshotTransfers.end() ||
+        it->second.transferId != message.transferId) {
+
+        IncomingSnapshotTransfer fresh{};
+        fresh.transferId = message.transferId;
+        fresh.lastIncludedIndex = message.lastIncludedIndex;
+        fresh.lastIncludedTerm = message.lastIncludedTerm;
+        fresh.totalSize = message.totalSize;
+        fresh.checksum = message.checksum;
+        fresh.totalChunks = message.totalChunks;
+        fresh.chunks.resize(message.totalChunks);
+        fresh.received.assign(message.totalChunks, false);
+
+        incomingSnapshotTransfers[message.from] = std::move(fresh);
+        it = incomingSnapshotTransfers.find(message.from);
+    }
+
+    IncomingSnapshotTransfer& transfer = it->second;
+
+    if (transfer.lastIncludedIndex != message.lastIncludedIndex ||
+        transfer.lastIncludedTerm != message.lastIncludedTerm ||
+        transfer.totalSize != message.totalSize ||
+        transfer.checksum != message.checksum ||
+        transfer.totalChunks != message.totalChunks) {
+        acknowledge(false, false);
+        return;
+    }
+
+    const bool finalChunk =
+        message.chunkIndex + 1 == message.totalChunks;
+
+    // Re-acknowledge duplicate chunks after successful installation.
+    if (transfer.installed) {
+        acknowledge(true, finalChunk);
+        return;
+    }
+
+    if (transfer.received[message.chunkIndex]) {
+        if (transfer.chunks[message.chunkIndex] != message.payload) {
+            acknowledge(false, false);
+            return;
+        }
+
+        if (transfer.receivedCount != transfer.totalChunks) {
+            acknowledge(true, false);
+            return;
+        }
+    }
+    else {
+        if (transfer.receivedBytes > transfer.totalSize ||
+            message.payload.size() >
+                transfer.totalSize - transfer.receivedBytes) {
+            acknowledge(false, false);
+            return;
+        }
+
+        transfer.chunks[message.chunkIndex] = message.payload;
+        transfer.received[message.chunkIndex] = true;
+        ++transfer.receivedCount;
+        transfer.receivedBytes += message.payload.size();
+    }
+
+    if (transfer.receivedCount != transfer.totalChunks) {
+        acknowledge(true, false);
+        return;
+    }
+
+    if (transfer.receivedBytes != transfer.totalSize) {
+        incomingSnapshotTransfers.erase(message.from);
+        acknowledge(false, false);
+        return;
+    }
+
+    std::vector<char> payload;
+    payload.reserve(static_cast<std::size_t>(transfer.totalSize));
+
+    for (const auto& chunk : transfer.chunks) {
+        payload.insert(payload.end(), chunk.begin(), chunk.end());
+    }
+
+    if (calculateSnapshotChecksum(payload) != transfer.checksum) {
+        incomingSnapshotTransfers.erase(message.from);
+        acknowledge(false, false);
+
+        std::cerr << "[Node " << nodeId
+                  << "] Snapshot checksum verification failed."
+                  << std::endl;
+        return;
+    }
+
+    RaftSnapshot snapshot{};
+
+    if (!MessageSerializer::deserializeSnapshotPayload(payload, snapshot) ||
+        snapshot.lastIncludedIndex != transfer.lastIncludedIndex ||
+        snapshot.lastIncludedTerm != transfer.lastIncludedTerm) {
+        incomingSnapshotTransfers.erase(message.from);
+        acknowledge(false, false);
+        return;
+    }
+
+    if (!node.installSnapshot(snapshot)) {
+        incomingSnapshotTransfers.erase(message.from);
+        acknowledge(false, false);
+
+        std::cerr << "[Node " << nodeId
+                  << "] Snapshot installation failed."
+                  << std::endl;
+        return;
+    }
+
+    transfer.installed = true;
+
+    std::cout << "[Node " << nodeId
+              << "] CHUNKED SNAPSHOT INSTALLED. Leader: "
+              << message.from
+              << ", Snapshot index: " << transfer.lastIncludedIndex
+              << ", Chunks: " << transfer.totalChunks
+              << std::endl;
+
+    acknowledge(true, true);
+}
+void RaftServer::sendSnapshotChunk(int peerId) {
+
+    if (node.getState() != NodeState::LEADER ||
+        !isKnownPeer(peerId)) {
+        return;
+    }
+
+    auto transferIt = outgoingSnapshotTransfers.find(peerId);
+
+    if (transferIt == outgoingSnapshotTransfers.end()) {
+        return;
+    }
+
+    OutgoingSnapshotTransfer& transfer = transferIt->second;
+
+    if (transfer.nextChunkIndex >= transfer.totalChunks) {
+        return;
+    }
+
+    const std::size_t offset =
+        static_cast<std::size_t>(transfer.nextChunkIndex) *
+        SNAPSHOT_CHUNK_SIZE;
+
+    if (offset >= transfer.payload.size()) {
+        return;
+    }
+
+    const std::size_t chunkSize = std::min(
+        SNAPSHOT_CHUNK_SIZE,
+        transfer.payload.size() - offset
+    );
+
+    InstallSnapshotChunkMessage message{};
+
+    message.from = nodeId;
+    message.to = peerId;
+    message.term = node.getCurrentTerm();
+    message.transferId = transfer.transferId;
+    message.lastIncludedIndex = transfer.lastIncludedIndex;
+    message.lastIncludedTerm = transfer.lastIncludedTerm;
+    message.chunkIndex = transfer.nextChunkIndex;
+    message.totalChunks = transfer.totalChunks;
+    message.totalSize = transfer.payload.size();
+    message.checksum = transfer.checksum;
+
+    message.payload.assign(
+        transfer.payload.begin() + offset,
+        transfer.payload.begin() + offset + chunkSize
+    );
+
+    std::vector<char> data =
+        MessageSerializer::serialize(message);
+
+    if (!data.empty()) {
+        sendMessage(peerId, data);
+    }
+
+    // Retry this same chunk if its acknowledgement does not arrive.
+    transfer.deadline =
+        Clock::now() +
+        std::chrono::milliseconds(SNAPSHOT_CHUNK_RETRY_MS);
+}
+
+// Start a chunked snapshot transfer to a follower.
 void RaftServer::sendInstallSnapshot(int peerId) {
 
     if (node.getState() != NodeState::LEADER ||
         !isKnownPeer(peerId) ||
-        pendingRequestId.find(peerId) != pendingRequestId.end()) {
+        pendingRequestId.find(peerId) != pendingRequestId.end() ||
+        outgoingSnapshotTransfers.find(peerId) !=
+            outgoingSnapshotTransfers.end()) {
         return;
     }
 
@@ -1647,39 +1995,159 @@ void RaftServer::sendInstallSnapshot(int peerId) {
         return;
     }
 
-    InstallSnapshotMessage message{};
+    std::vector<char> payload =
+        MessageSerializer::serializeSnapshotPayload(snapshot);
 
-    message.from = nodeId;
-    message.to = peerId;
-    message.term = node.getCurrentTerm();
-
-    if (nextRequestId == 0) {
-        nextRequestId = 1;
-    }
-
-    message.requestId = nextRequestId++;
-    message.snapshot = snapshot;
-
-    std::vector<char> data =
-        MessageSerializer::serialize(message);
-
-    if (data.empty() || !sendMessage(peerId, data)) {
-        retryDeadline[peerId] =
-            Clock::now() +
-            std::chrono::milliseconds(REPLICATION_RETRY_MS);
+    if (payload.empty() ||
+        payload.size() > MAX_SNAPSHOT_PAYLOAD) {
+        std::cerr
+            << "[Node " << nodeId
+            << "] Snapshot serialization failed or exceeded transfer limit."
+            << std::endl;
         return;
     }
 
-    pendingRequestId[peerId] = message.requestId;
-    pendingSentIndex[peerId] = snapshot.lastIncludedIndex;
+    const std::size_t chunkCount =
+        (payload.size() + SNAPSHOT_CHUNK_SIZE - 1) /
+        SNAPSHOT_CHUNK_SIZE;
 
-    replicationDeadline[peerId] =
-        Clock::now() +
-        std::chrono::milliseconds(REPLICATION_RETRY_MS);
+    if (chunkCount == 0 || chunkCount > 512) {
+        return;
+    }
+
+    if (nextSnapshotTransferId == 0) {
+        nextSnapshotTransferId = 1;
+    }
+
+    OutgoingSnapshotTransfer transfer{};
+
+    transfer.transferId = nextSnapshotTransferId++;
+    transfer.lastIncludedIndex = snapshot.lastIncludedIndex;
+    transfer.lastIncludedTerm = snapshot.lastIncludedTerm;
+    transfer.checksum = calculateSnapshotChecksum(payload);
+    transfer.totalChunks = static_cast<std::uint32_t>(chunkCount);
+    transfer.nextChunkIndex = 0;
+    transfer.payload = std::move(payload);
+    transfer.deadline = Clock::now();
+
+    outgoingSnapshotTransfers[peerId] = std::move(transfer);
 
     retryDeadline.erase(peerId);
-}
 
+    sendSnapshotChunk(peerId);
+}
+// Process an acknowledgement for a snapshot chunk.
+void RaftServer::handleInstallSnapshotChunkResponse(
+    const InstallSnapshotChunkResponseMessage& message
+) {
+
+    if (message.to != nodeId ||
+        !isKnownPeer(message.from)) {
+        return;
+    }
+
+    if (message.term > node.getCurrentTerm()) {
+        try {
+            node.becomeFollower(message.term);
+        }
+        catch (const std::exception&) {
+            return;
+        }
+
+        leaderId = -1;
+
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+
+        resetReplicationState();
+        votesReceived.clear();
+        resetElectionDeadline();
+        return;
+    }
+
+    if (node.getState() != NodeState::LEADER ||
+        message.term != node.getCurrentTerm()) {
+        return;
+    }
+
+    auto transferIt =
+        outgoingSnapshotTransfers.find(message.from);
+
+    if (transferIt == outgoingSnapshotTransfers.end()) {
+        return;
+    }
+
+    OutgoingSnapshotTransfer& transfer = transferIt->second;
+
+    if (message.transferId != transfer.transferId ||
+        message.chunkIndex != transfer.nextChunkIndex) {
+        return;
+    }
+
+    // Restart rejected transfers with a fresh ID so the receiver
+    // discards any stale partial data from the previous attempt.
+    if (!message.success) {
+        if (nextSnapshotTransferId == 0) {
+            nextSnapshotTransferId = 1;
+        }
+
+        transfer.transferId = nextSnapshotTransferId++;
+        transfer.nextChunkIndex = 0;
+        transfer.deadline =
+            Clock::now() +
+            std::chrono::milliseconds(SNAPSHOT_CHUNK_RETRY_MS);
+        return;
+    }
+
+    const bool isFinalChunk =
+        transfer.nextChunkIndex + 1 == transfer.totalChunks;
+
+    // The follower must acknowledge installation of the complete
+    // snapshot before normal log replication resumes.
+    if (isFinalChunk) {
+
+        if (!message.complete ||
+            message.lastIncludedIndex !=
+                transfer.lastIncludedIndex) {
+            transfer.deadline =
+                Clock::now() +
+                std::chrono::milliseconds(SNAPSHOT_CHUNK_RETRY_MS);
+            return;
+        }
+
+        const std::uint64_t installedIndex =
+            transfer.lastIncludedIndex;
+
+        outgoingSnapshotTransfers.erase(transferIt);
+
+        matchIndex[message.from] =
+            std::max(matchIndex[message.from], installedIndex);
+
+        if (installedIndex ==
+            std::numeric_limits<std::uint64_t>::max()) {
+            nextIndex[message.from] = installedIndex;
+        }
+        else {
+            nextIndex[message.from] = installedIndex + 1;
+        }
+
+        retryDeadline.erase(message.from);
+
+        updateLeaderCommitIndex();
+        sendAppendEntries(message.from);
+        return;
+    }
+
+    // Intermediate chunks must not claim that installation is complete.
+    if (message.complete) {
+        return;
+    }
+
+    transfer.nextChunkIndex++;
+    sendSnapshotChunk(message.from);
+}
 // Process an InstallSnapshot acknowledgement.
 void RaftServer::handleInstallSnapshotResponse(
     const InstallSnapshotResponseMessage& message
@@ -1764,6 +2232,12 @@ void RaftServer::sendAppendEntries(int peerId) {
 
     if (node.getState() != NodeState::LEADER ||
         !isKnownPeer(peerId)) {
+        return;
+    }
+
+    // Snapshot transfer must finish before ordinary log replication resumes.
+    if (outgoingSnapshotTransfers.find(peerId) !=
+        outgoingSnapshotTransfers.end()) {
         return;
     }
 
@@ -2077,6 +2551,17 @@ void RaftServer::processTimers() {
 
                 // The next heartbeat will retry this request.
                 retryDeadline.erase(peer.nodeId);
+            }
+        }
+
+        // Retry timed-out snapshot chunks independently of AppendEntries.
+        for (const RaftPeer& peer : peers) {
+            auto transfer =
+                outgoingSnapshotTransfers.find(peer.nodeId);
+
+            if (transfer != outgoingSnapshotTransfers.end() &&
+                now >= transfer->second.deadline) {
+                sendSnapshotChunk(peer.nodeId);
             }
         }
 

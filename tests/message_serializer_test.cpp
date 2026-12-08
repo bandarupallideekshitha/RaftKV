@@ -409,6 +409,137 @@ int main() {
         MessageSerializer::serialize(oversizedSnapshot).empty()
     );
 
+    // Test 19: Snapshot payload round-trip.
+    auto snapshotPayload =
+        MessageSerializer::serializeSnapshotPayload(
+            snapshotMessage.snapshot
+        );
+
+    RaftSnapshot restoredPayload{};
+
+    check(
+        "Snapshot payload round-trip",
+        !snapshotPayload.empty() &&
+        MessageSerializer::deserializeSnapshotPayload(
+            snapshotPayload,
+            restoredPayload
+        ) &&
+        restoredPayload.lastIncludedIndex == 3 &&
+        restoredPayload.lastIncludedTerm == 2 &&
+        restoredPayload.keyValues.size() == 2 &&
+        restoredPayload.keyValues.at("name") == "Alice" &&
+        restoredPayload.deduplicationEntries.size() == 2
+    );
+
+    // Test 20: Snapshot chunk serialization and deserialization.
+    InstallSnapshotChunkMessage chunk;
+    chunk.from = 1;
+    chunk.to = 2;
+    chunk.term = 9;
+    chunk.transferId = 12345;
+    chunk.lastIncludedIndex = 3;
+    chunk.lastIncludedTerm = 2;
+    chunk.chunkIndex = 0;
+    chunk.totalChunks = 1;
+    chunk.totalSize = 3;
+    chunk.checksum = 987654321;
+    chunk.payload = {'R', 'K', 'V'};
+
+    auto chunkData = MessageSerializer::serialize(chunk);
+    InstallSnapshotChunkMessage restoredChunk{};
+
+    check(
+        "Snapshot chunk serialization and deserialization",
+        !chunkData.empty() &&
+        MessageSerializer::deserialize(chunkData, restoredChunk) &&
+        restoredChunk.from == chunk.from &&
+        restoredChunk.to == chunk.to &&
+        restoredChunk.term == chunk.term &&
+        restoredChunk.transferId == chunk.transferId &&
+        restoredChunk.lastIncludedIndex == chunk.lastIncludedIndex &&
+        restoredChunk.lastIncludedTerm == chunk.lastIncludedTerm &&
+        restoredChunk.chunkIndex == chunk.chunkIndex &&
+        restoredChunk.totalChunks == chunk.totalChunks &&
+        restoredChunk.totalSize == chunk.totalSize &&
+        restoredChunk.checksum == chunk.checksum &&
+        restoredChunk.payload == chunk.payload
+    );
+
+    // Test 21: Snapshot chunk response round-trip.
+    InstallSnapshotChunkResponseMessage chunkResponse;
+    chunkResponse.from = 2;
+    chunkResponse.to = 1;
+    chunkResponse.term = 9;
+    chunkResponse.transferId = 12345;
+    chunkResponse.chunkIndex = 0;
+    chunkResponse.success = true;
+    chunkResponse.complete = true;
+    chunkResponse.lastIncludedIndex = 3;
+
+    auto chunkResponseData =
+        MessageSerializer::serialize(chunkResponse);
+
+    InstallSnapshotChunkResponseMessage restoredChunkResponse{};
+
+    check(
+        "Snapshot chunk response round-trip",
+        !chunkResponseData.empty() &&
+        MessageSerializer::deserialize(
+            chunkResponseData,
+            restoredChunkResponse
+        ) &&
+        restoredChunkResponse.from == chunkResponse.from &&
+        restoredChunkResponse.to == chunkResponse.to &&
+        restoredChunkResponse.term == chunkResponse.term &&
+        restoredChunkResponse.transferId == chunkResponse.transferId &&
+        restoredChunkResponse.chunkIndex == chunkResponse.chunkIndex &&
+        restoredChunkResponse.success == chunkResponse.success &&
+        restoredChunkResponse.complete == chunkResponse.complete &&
+        restoredChunkResponse.lastIncludedIndex ==
+            chunkResponse.lastIncludedIndex
+    );
+
+    // Test 22: Reject inconsistent chunk count.
+    InstallSnapshotChunkMessage invalidChunk = chunk;
+    invalidChunk.totalChunks = 2;
+
+    check(
+        "Reject inconsistent snapshot chunk count",
+        MessageSerializer::serialize(invalidChunk).empty()
+    );
+
+    // Test 23: Reject invalid completed chunk response.
+    InstallSnapshotChunkResponseMessage invalidChunkResponse =
+        chunkResponse;
+    invalidChunkResponse.success = false;
+
+    check(
+        "Reject unsuccessful completed chunk response",
+        MessageSerializer::serialize(invalidChunkResponse).empty()
+    );
+
+    // Test 24: Serialize a snapshot payload larger than 10 MiB.
+    RaftSnapshot largeSnapshot = snapshotMessage.snapshot;
+    largeSnapshot.keyValues.clear();
+    largeSnapshot.deduplicationEntries.clear();
+
+    const std::string largeSnapshotValue(900 * 1024, 'z');
+
+    for (int i = 0; i < 12; i++) {
+        largeSnapshot.keyValues.emplace(
+            "large-key-" + std::to_string(i),
+            largeSnapshotValue
+        );
+    }
+
+    auto largeSnapshotPayload =
+        MessageSerializer::serializeSnapshotPayload(largeSnapshot);
+
+    check(
+        "Serialize snapshot payload larger than 10 MiB",
+        largeSnapshotPayload.size() > 10 * 1024 * 1024 &&
+        largeSnapshotPayload.size() <= 512ULL * 1024 * 1024
+    );
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';
     std::cout << "Failed: " << failed << '\n';

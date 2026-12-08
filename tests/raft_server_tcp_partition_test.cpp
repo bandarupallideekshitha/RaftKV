@@ -1,6 +1,7 @@
 #include "raft/raft_server.h"
 #include "client/client_network.h"
 #include "client/client_serializer.h"
+#include "network/message_serializer.h"
 #include "storage/raft_storage.h"
 #include "tcp_test_proxy.h"
 
@@ -595,8 +596,9 @@ int main() {
         request.operation = ClientOperation::PUT;
         request.key =
             "snapshot-transfer-key-" + std::to_string(requestNumber);
-        request.value =
-            "snapshot-transfer-value-" + std::to_string(requestNumber);
+        request.value = requestNumber < 2
+            ? std::string(600 * 1024, static_cast<char>('A' + requestNumber))
+            : "snapshot-transfer-value-" + std::to_string(requestNumber);
         request.clientId = "tcp-snapshot-transfer-client";
 
         SOCKET clientSocket = INVALID_SOCKET;
@@ -657,6 +659,17 @@ int main() {
 
     check("Majority leader creates a snapshot containing client data",
           leaderSnapshotCreated);
+
+    std::vector<char> leaderSnapshotPayload;
+    if (leaderSnapshotCreated) {
+        leaderSnapshotPayload = MessageSerializer::serializeSnapshotPayload(
+            leaderSnapshotState.snapshot
+        );
+    }
+
+    check("Leader snapshot requires multiple TCP chunks",
+          leaderSnapshotCreated &&
+          leaderSnapshotPayload.size() > 1024 * 1024);
 
     // Restore every directed connection.
     for (auto& proxy : proxies) {

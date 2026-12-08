@@ -88,4 +88,40 @@ struct InstallSnapshotResponseMessage {
     std::uint64_t requestId = 0;
     std::uint64_t lastIncludedIndex = 0;
 };
+
+// One piece of a chunked snapshot transfer.
+struct InstallSnapshotChunkMessage {
+    int from = 0;
+    int to = 0;
+
+    std::uint64_t term = 0;
+    std::uint64_t transferId = 0;
+
+    std::uint64_t lastIncludedIndex = 0;
+    std::uint64_t lastIncludedTerm = 0;
+
+    std::uint32_t chunkIndex = 0;
+    std::uint32_t totalChunks = 0;
+
+    std::uint64_t totalSize = 0;
+    std::uint64_t checksum = 0;
+
+    std::vector<char> payload;
+};
+
+// Acknowledgement for one snapshot chunk.
+struct InstallSnapshotChunkResponseMessage {
+    int from = 0;
+    int to = 0;
+
+    std::uint64_t term = 0;
+    std::uint64_t transferId = 0;
+
+    std::uint32_t chunkIndex = 0;
+
+    bool success = false;
+    bool complete = false;
+
+    std::uint64_t lastIncludedIndex = 0;
+};
 #endif
