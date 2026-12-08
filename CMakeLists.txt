@@ -220,6 +220,13 @@ add_executable(raft_server_pending_dedup_tests
 
 target_link_libraries(raft_server_pending_dedup_tests PRIVATE raft_server)
 
+# Raft leader failure and persistent recovery integration tests
+add_executable(raft_server_leader_failure_tests
+    tests/raft_server_leader_failure_test.cpp
+)
+
+target_link_libraries(raft_server_leader_failure_tests PRIVATE raft_server)
+
 # Client request executor retry integration tests
 add_executable(client_request_executor_tests
     tests/client_request_executor_test.cpp
@@ -264,6 +271,7 @@ set(RAFTKV_TEST_TARGETS
     client_request_executor_tests
     raft_server_client_dedup_tests
     raft_server_pending_dedup_tests
+    raft_server_leader_failure_tests
 )
 
 foreach(test_target IN LISTS RAFTKV_TEST_TARGETS)
