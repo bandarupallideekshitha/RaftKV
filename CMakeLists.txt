@@ -227,6 +227,13 @@ add_executable(raft_server_leader_failure_tests
 
 target_link_libraries(raft_server_leader_failure_tests PRIVATE raft_server)
 
+# Real TCP network partition and recovery integration tests
+add_executable(raft_server_tcp_partition_tests
+    tests/raft_server_tcp_partition_test.cpp
+)
+
+target_link_libraries(raft_server_tcp_partition_tests PRIVATE raft_server)
+
 # Client request executor retry integration tests
 add_executable(client_request_executor_tests
     tests/client_request_executor_test.cpp
@@ -272,6 +279,7 @@ set(RAFTKV_TEST_TARGETS
     raft_server_client_dedup_tests
     raft_server_pending_dedup_tests
     raft_server_leader_failure_tests
+    raft_server_tcp_partition_tests
 )
 
 foreach(test_target IN LISTS RAFTKV_TEST_TARGETS)
