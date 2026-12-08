@@ -26,6 +26,9 @@ constexpr int RECEIVE_TIMEOUT_MS = 100;
 constexpr int REPLICATION_RETRY_MS = 500;
 constexpr int READ_INDEX_TIMEOUT_MS = 1000;
 
+// Compact the log after this many remaining entries.
+constexpr std::size_t SNAPSHOT_LOG_THRESHOLD = 100;
+
 } // namespace
 
 // Constructor.
@@ -280,6 +283,33 @@ void RaftServer::receiveMessages() {
         }
 
         if (!validMessage) {
+
+            InstallSnapshotMessage snapshotRequest;
+
+            if (MessageSerializer::deserialize(
+                    data,
+                    snapshotRequest
+                )) {
+
+                incoming = std::move(snapshotRequest);
+                validMessage = true;
+            }
+        }
+
+        if (!validMessage) {
+
+            InstallSnapshotResponseMessage snapshotResponse;
+
+            if (MessageSerializer::deserialize(
+                    data,
+                    snapshotResponse
+                )) {
+
+                incoming = std::move(snapshotResponse);
+                validMessage = true;
+            }
+        }
+        if (!validMessage) {
             continue;
         }
 
@@ -377,6 +407,44 @@ void RaftServer::processClientRequests() {
             response.message = "Unsupported client operation.";
 
             sendClientResponse(incoming.clientSocket, response);
+            continue;
+        }
+
+        // Check compacted request history before searching the remaining log.
+        bool snapshotDuplicateFound = false;
+
+        for (const LogEntry& existingEntry :
+             node.getSnapshot().deduplicationEntries) {
+
+            if (existingEntry.clientId != incoming.request.clientId ||
+                existingEntry.requestId != incoming.request.requestId) {
+                continue;
+            }
+
+            snapshotDuplicateFound = true;
+
+            if (existingEntry.operation != entry.operation ||
+                existingEntry.key != entry.key ||
+                existingEntry.value != entry.value) {
+
+                response.status = ClientStatus::INVALID_REQUEST;
+                response.leaderId = nodeId;
+                response.message =
+                    "Client request ID was already used with different data.";
+
+            } else {
+
+                response.status = ClientStatus::SUCCESS;
+                response.leaderId = nodeId;
+                response.message =
+                    "Duplicate request already committed in snapshot.";
+            }
+
+            sendClientResponse(incoming.clientSocket, response);
+            break;
+        }
+
+        if (snapshotDuplicateFound) {
             continue;
         }
 
@@ -859,6 +927,16 @@ void RaftServer::processIncomingMessages() {
                 ) {
                     handleAppendEntriesResponse(currentMessage);
                 }
+                else if constexpr (
+                    std::is_same_v<T, InstallSnapshotMessage>
+                ) {
+                    handleInstallSnapshot(currentMessage);
+                }
+                else if constexpr (
+                    std::is_same_v<T, InstallSnapshotResponseMessage>
+                ) {
+                    handleInstallSnapshotResponse(currentMessage);
+                }
 
             },
             message
@@ -1216,6 +1294,109 @@ void RaftServer::handleRequestVoteResponse(
     sendHeartbeats();
 }
 
+// Handle an incoming InstallSnapshot request.
+void RaftServer::handleInstallSnapshot(
+    const InstallSnapshotMessage& message
+) {
+
+    if (message.to != nodeId ||
+        message.from <= 0 ||
+        message.from == nodeId ||
+        !isKnownPeer(message.from) ||
+        message.term == 0 ||
+        message.requestId == 0) {
+        return;
+    }
+
+    InstallSnapshotResponseMessage response{
+        nodeId,
+        message.from,
+        node.getCurrentTerm(),
+        false,
+        message.requestId,
+        message.snapshot.lastIncludedIndex
+    };
+
+    // Reject requests from outdated leaders.
+    if (message.term < node.getCurrentTerm()) {
+        std::vector<char> data =
+            MessageSerializer::serialize(response);
+
+        sendMessage(message.from, data);
+        return;
+    }
+
+    const std::uint64_t previousTerm =
+        node.getCurrentTerm();
+
+    const NodeState previousState =
+        node.getState();
+
+    // Update the term and step down if necessary.
+    try {
+        node.becomeFollower(message.term);
+    }
+    catch (const std::exception& error) {
+        std::cerr
+            << "[Node " << nodeId
+            << "] SNAPSHOT TERM UPDATE FAILED: "
+            << error.what()
+            << std::endl;
+
+        response.term = node.getCurrentTerm();
+
+        std::vector<char> data =
+            MessageSerializer::serialize(response);
+
+        sendMessage(message.from, data);
+        return;
+    }
+
+    resetElectionDeadline();
+    votesReceived.clear();
+
+    if (previousState == NodeState::LEADER) {
+
+        std::cout
+            << "[Node " << nodeId
+            << "] Stepped down to FOLLOWER after receiving "
+            << "InstallSnapshot. Term: "
+            << node.getCurrentTerm()
+            << std::endl;
+
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+    }
+
+    if (previousState == NodeState::LEADER ||
+        node.getCurrentTerm() != previousTerm) {
+        resetReplicationState();
+    }
+
+    leaderId = message.from;
+
+    // Install and persist the received snapshot.
+    response.success =
+        node.installSnapshot(message.snapshot);
+
+    response.term = node.getCurrentTerm();
+
+    std::cout
+        << "[Node " << nodeId
+        << "] SNAPSHOT INSTALL "
+        << (response.success ? "SUCCEEDED" : "FAILED")
+        << ". Leader: " << message.from
+        << ", Snapshot index: "
+        << message.snapshot.lastIncludedIndex
+        << std::endl;
+
+    std::vector<char> data =
+        MessageSerializer::serialize(response);
+
+    sendMessage(message.from, data);
+}
 // Handle incoming AppendEntries.
 void RaftServer::handleAppendEntries(
     const AppendEntriesMessage& message
@@ -1443,28 +1624,157 @@ pendingRequestId.erase(message.from);
     }
 }
 
+// Send a snapshot to a follower behind the compacted log.
+void RaftServer::sendInstallSnapshot(int peerId) {
+
+    if (node.getState() != NodeState::LEADER ||
+        !isKnownPeer(peerId) ||
+        pendingRequestId.find(peerId) != pendingRequestId.end()) {
+        return;
+    }
+
+    auto retry = retryDeadline.find(peerId);
+
+    if (retry != retryDeadline.end() &&
+        Clock::now() < retry->second) {
+        return;
+    }
+
+    const RaftSnapshot& snapshot = node.getSnapshot();
+
+    if (snapshot.lastIncludedIndex == 0 ||
+        snapshot.lastIncludedTerm == 0) {
+        return;
+    }
+
+    InstallSnapshotMessage message{};
+
+    message.from = nodeId;
+    message.to = peerId;
+    message.term = node.getCurrentTerm();
+
+    if (nextRequestId == 0) {
+        nextRequestId = 1;
+    }
+
+    message.requestId = nextRequestId++;
+    message.snapshot = snapshot;
+
+    std::vector<char> data =
+        MessageSerializer::serialize(message);
+
+    if (data.empty() || !sendMessage(peerId, data)) {
+        retryDeadline[peerId] =
+            Clock::now() +
+            std::chrono::milliseconds(REPLICATION_RETRY_MS);
+        return;
+    }
+
+    pendingRequestId[peerId] = message.requestId;
+    pendingSentIndex[peerId] = snapshot.lastIncludedIndex;
+
+    replicationDeadline[peerId] =
+        Clock::now() +
+        std::chrono::milliseconds(REPLICATION_RETRY_MS);
+
+    retryDeadline.erase(peerId);
+}
+
+// Process an InstallSnapshot acknowledgement.
+void RaftServer::handleInstallSnapshotResponse(
+    const InstallSnapshotResponseMessage& message
+) {
+
+    if (message.to != nodeId ||
+        !isKnownPeer(message.from)) {
+        return;
+    }
+
+    if (message.term > node.getCurrentTerm()) {
+        try {
+            node.becomeFollower(message.term);
+        }
+        catch (const std::exception&) {
+            return;
+        }
+
+        leaderId = -1;
+
+        failPendingClientWrites(
+            ClientStatus::NOT_LEADER,
+            "Leadership changed before the request was committed."
+        );
+
+        resetReplicationState();
+        votesReceived.clear();
+        resetElectionDeadline();
+        return;
+    }
+
+    if (node.getState() != NodeState::LEADER ||
+        message.term != node.getCurrentTerm()) {
+        return;
+    }
+
+    auto pendingRequest = pendingRequestId.find(message.from);
+    auto pendingIndex = pendingSentIndex.find(message.from);
+    auto deadline = replicationDeadline.find(message.from);
+
+    if (pendingRequest == pendingRequestId.end() ||
+        pendingIndex == pendingSentIndex.end() ||
+        deadline == replicationDeadline.end() ||
+        message.requestId != pendingRequest->second) {
+        return;
+    }
+
+    const std::uint64_t sentIndex = pendingIndex->second;
+
+    if (message.success &&
+        message.lastIncludedIndex != sentIndex) {
+        return;
+    }
+
+    pendingRequestId.erase(message.from);
+    pendingSentIndex.erase(message.from);
+    replicationDeadline.erase(message.from);
+
+    if (!message.success) {
+        retryDeadline[message.from] =
+            Clock::now() +
+            std::chrono::milliseconds(REPLICATION_RETRY_MS);
+        return;
+    }
+
+    matchIndex[message.from] =
+        std::max(matchIndex[message.from], sentIndex);
+
+    if (sentIndex == std::numeric_limits<std::uint64_t>::max()) {
+        nextIndex[message.from] = sentIndex;
+        return;
+    }
+
+    nextIndex[message.from] = sentIndex + 1;
+    retryDeadline.erase(message.from);
+
+    updateLeaderCommitIndex();
+    sendAppendEntries(message.from);
+}
 // Send AppendEntries to a follower.
 void RaftServer::sendAppendEntries(int peerId) {
 
     if (node.getState() != NodeState::LEADER ||
         !isKnownPeer(peerId)) {
-
         return;
     }
 
-    // Only one request may be outstanding per follower.
-    if (pendingRequestId.find(peerId) !=
-        pendingRequestId.end()) {
-
+    if (pendingRequestId.find(peerId) != pendingRequestId.end()) {
         return;
     }
 
-    // Respect the retry delay after a failure.
     auto retry = retryDeadline.find(peerId);
 
     if (retry != retryDeadline.end() &&
         Clock::now() < retry->second) {
-
         return;
     }
 
@@ -1476,15 +1786,30 @@ void RaftServer::sendAppendEntries(int peerId) {
 
     std::uint64_t& followerNextIndex = next->second;
 
-    if (followerNextIndex == 0) {
-        followerNextIndex = 1;
+    const RaftSnapshot& snapshot = node.getSnapshot();
+    const std::vector<LogEntry>& entries = node.getLogEntries();
+
+    const std::uint64_t snapshotIndex =
+        snapshot.lastIncludedIndex;
+
+    const std::uint64_t lastLogIndex =
+        node.getLastLogIndex();
+
+    // A follower behind our snapshot boundary needs InstallSnapshot.
+    // Do not send AppendEntries with an unavailable previous entry.
+    if (followerNextIndex <= snapshotIndex) {
+        sendInstallSnapshot(peerId);
+        return;
     }
 
-    const std::vector<LogEntry>& entries =
-        node.getLogEntries();
+    if (lastLogIndex == std::numeric_limits<std::uint64_t>::max()) {
+        return;
+    }
 
-    if (followerNextIndex > entries.size() + 1) {
-        followerNextIndex = entries.size() + 1;
+    const std::uint64_t maximumNextIndex = lastLogIndex + 1;
+
+    if (followerNextIndex > maximumNextIndex) {
+        followerNextIndex = maximumNextIndex;
     }
 
     const std::uint64_t previousIndex =
@@ -1492,14 +1817,22 @@ void RaftServer::sendAppendEntries(int peerId) {
 
     std::uint64_t previousTerm = 0;
 
-    if (previousIndex > 0) {
+    if (previousIndex == snapshotIndex) {
 
-        if (previousIndex > entries.size()) {
+        previousTerm = snapshot.lastIncludedTerm;
+
+    } else if (previousIndex > snapshotIndex) {
+
+        const std::uint64_t offset =
+            previousIndex - snapshotIndex - 1;
+
+        if (offset >= entries.size() ||
+            entries[static_cast<std::size_t>(offset)].index != previousIndex) {
             return;
         }
 
         previousTerm =
-            entries[previousIndex - 1].term;
+            entries[static_cast<std::size_t>(offset)].term;
     }
 
     AppendEntriesMessage message{};
@@ -1507,28 +1840,31 @@ void RaftServer::sendAppendEntries(int peerId) {
     message.from = nodeId;
     message.to = peerId;
     message.term = node.getCurrentTerm();
-
     message.prevLogIndex = previousIndex;
     message.prevLogTerm = previousTerm;
-
     message.leaderCommit = node.getCommitIndex();
 
-    // Generate a nonzero request ID.
     if (nextRequestId == 0) {
         nextRequestId = 1;
     }
 
     message.requestId = nextRequestId++;
 
-    // Include entries starting at nextIndex.
-    for (
-        std::uint64_t index = followerNextIndex;
-        index <= entries.size();
-        index++
-    ) {
+    // Translate absolute Raft indexes into suffix-vector offsets.
+    for (std::uint64_t index = followerNextIndex;
+         index <= lastLogIndex;
+         ++index) {
+
+        const std::uint64_t offset =
+            index - snapshotIndex - 1;
+
+        if (offset >= entries.size() ||
+            entries[static_cast<std::size_t>(offset)].index != index) {
+            return;
+        }
 
         message.entries.push_back(
-            entries[index - 1]
+            entries[static_cast<std::size_t>(offset)]
         );
     }
 
@@ -1549,7 +1885,6 @@ void RaftServer::sendAppendEntries(int peerId) {
         return;
     }
 
-    // Record the request only after the TCP send succeeds.
     pendingRequestId[peerId] = message.requestId;
     pendingSentIndex[peerId] = sentIndex;
 
@@ -1559,7 +1894,6 @@ void RaftServer::sendAppendEntries(int peerId) {
 
     retryDeadline.erase(peerId);
 
-    // Tag this exact request as a read-round confirmation.
     if (readRoundActive &&
         readRoundTerm == node.getCurrentTerm() &&
         readRoundAcknowledgements.find(peerId) ==
@@ -1569,7 +1903,6 @@ void RaftServer::sendAppendEntries(int peerId) {
             message.requestId;
     }
 }
-
 // Send heartbeats to every peer.
 void RaftServer::sendHeartbeats() {
 
@@ -1596,31 +1929,36 @@ void RaftServer::updateLeaderCommitIndex() {
     const std::uint64_t lastLogIndex =
         node.getLastLogIndex();
 
+    const std::uint64_t snapshotIndex =
+        node.getSnapshot().lastIncludedIndex;
+
+    const std::vector<LogEntry>& entries =
+        node.getLogEntries();
+
     const std::size_t totalNodes =
         peers.size() + 1;
 
     const std::size_t majority =
         totalNodes / 2 + 1;
 
-    // Check the newest entries first.
-    for (
-        std::uint64_t index = lastLogIndex;
-        index > node.getCommitIndex();
-        index--
-    ) {
+    // Only entries after the snapshot boundary remain in the log.
+    for (std::uint64_t index = lastLogIndex;
+         index > node.getCommitIndex() &&
+         index > snapshotIndex;
+         --index) {
 
-        const std::vector<LogEntry>& entries =
-            node.getLogEntries();
+        const std::uint64_t offset =
+            index - snapshotIndex - 1;
 
-        if (index == 0 || index > entries.size()) {
+        if (offset >= entries.size() ||
+            entries[static_cast<std::size_t>(offset)].index != index) {
             continue;
         }
 
-        // Raft only directly commits entries from
-        // the current term using majority replication.
-        if (entries[index - 1].term !=
+        // Raft directly commits entries from the current term
+        // only after replication on a majority.
+        if (entries[static_cast<std::size_t>(offset)].term !=
             node.getCurrentTerm()) {
-
             continue;
         }
 
@@ -1632,7 +1970,6 @@ void RaftServer::updateLeaderCommitIndex() {
 
             if (replicated != matchIndex.end() &&
                 replicated->second >= index) {
-
                 replicatedCount++;
             }
         }
@@ -1641,10 +1978,8 @@ void RaftServer::updateLeaderCommitIndex() {
 
             node.advanceCommitIndex(index);
 
-            // Verify that persistence succeeded.
             if (node.getCommitIndex() == index) {
 
-                // Complete client writes covered by the commit index.
                 auto pending = pendingClientWrites.begin();
 
                 while (pending != pendingClientWrites.end()) {
@@ -1673,15 +2008,52 @@ void RaftServer::updateLeaderCommitIndex() {
                     pending = pendingClientWrites.erase(pending);
                 }
 
-                // Inform followers of the new commit index.
                 sendHeartbeats();
+
+                maybeCreateSnapshot();
             }
 
             return;
         }
     }
 }
+// Create a snapshot when the remaining committed log becomes large.
+void RaftServer::maybeCreateSnapshot() {
 
+    if (node.getState() != NodeState::LEADER) {
+        return;
+    }
+
+    const std::uint64_t snapshotIndex =
+        node.getSnapshot().lastIncludedIndex;
+
+    const std::uint64_t appliedIndex =
+        node.getLastApplied();
+
+    const std::vector<LogEntry>& entries =
+        node.getLogEntries();
+
+    if (entries.size() < SNAPSHOT_LOG_THRESHOLD ||
+        appliedIndex <= snapshotIndex) {
+        return;
+    }
+
+    if (!node.createSnapshot(appliedIndex)) {
+        std::cerr
+            << "[Node " << nodeId
+            << "] WARNING: Automatic snapshot creation failed at index "
+            << appliedIndex << std::endl;
+        return;
+    }
+
+    std::cout
+        << "[Node " << nodeId
+        << "] Created snapshot through index "
+        << appliedIndex
+        << ". Remaining log entries: "
+        << node.getLogEntries().size()
+        << std::endl;
+}
 // Process election and replication timers.
 void RaftServer::processTimers() {
 

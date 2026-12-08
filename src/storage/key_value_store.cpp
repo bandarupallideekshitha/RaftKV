@@ -48,6 +48,25 @@ bool KeyValueStore::remove(const std::string& key) {
     return true;
 }
 
+// Export the current state-machine contents.
+const std::unordered_map<std::string, std::string>&
+KeyValueStore::getAll() const {
+    return data;
+}
+
+// Replace all state-machine contents with snapshot data.
+bool KeyValueStore::replaceAll(
+    const std::unordered_map<std::string, std::string>& newData
+) {
+    for (const auto& entry : newData) {
+        if (entry.first.empty()) {
+            return false;
+        }
+    }
+
+    data = newData;
+    return true;
+}
 // Save using a temporary file and replace the old file.
 bool KeyValueStore::saveToFile(const std::string& filename) {
     std::filesystem::path destinationPath(filename);

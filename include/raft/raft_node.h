@@ -38,6 +38,9 @@ private:
 
     std::vector<LogEntry> logEntries;
 
+    // Latest installed state-machine snapshot.
+    RaftSnapshot snapshot;
+
     // Each node maintains its own state machine.
     KeyValueStore stateMachine;
 
@@ -71,6 +74,14 @@ public:
     std::uint64_t getLastApplied() const;
 
     const std::vector<LogEntry>& getLogEntries() const;
+
+    // Access the latest installed snapshot.
+    const RaftSnapshot& getSnapshot() const;
+
+    // Snapshot committed and applied entries, then compact the log.
+    bool createSnapshot(std::uint64_t index);
+    // Install a received snapshot and compact the covered log prefix.
+    bool installSnapshot(const RaftSnapshot& incomingSnapshot);
 
     // Read a value from this node's state machine.
     bool getValue(

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "raft/raft_node.h"
+#include "storage/raft_storage.h"
 
 // Verify that the log getter returns a read-only reference.
 static_assert(
@@ -636,6 +637,124 @@ int main() {
           committedFollower.getLogEntries()[0].value == "A" &&
           committedFollower.getCommitIndex() == 1);
 
+    // Snapshot-aware AppendEntries tests.
+    std::cout << "\n===== Snapshot Replication Tests =====\n\n";
+
+    const std::string snapshotReplicationFile =
+        "raft_snapshot_replication_test.db";
+
+    std::remove(snapshotReplicationFile.c_str());
+
+    // Test 1: Append entries immediately after a snapshot boundary.
+    {
+        PersistentRaftState savedState;
+        savedState.currentTerm = 3;
+        savedState.commitIndex = 2;
+
+        savedState.snapshot.lastIncludedIndex = 2;
+        savedState.snapshot.lastIncludedTerm = 2;
+        savedState.snapshot.keyValues["name"] = "Alice";
+
+        RaftStorage storage(snapshotReplicationFile);
+
+        check("Save follower state with snapshot boundary",
+              storage.save(savedState));
+
+        RaftNode snapshotFollower(90, snapshotReplicationFile);
+
+        LogEntry entry3{
+            3, 3, LogOperation::PUT, "city", "Hyderabad"
+        };
+
+        AppendEntriesMessage afterSnapshot{
+            91, 90, 3, 2, 2, {entry3}, 3
+        };
+
+        AppendEntriesResponseMessage result =
+            snapshotFollower.handleAppendEntries(afterSnapshot);
+
+        check("Accept entry immediately after snapshot boundary",
+              result.success && result.matchIndex == 3);
+
+        check("Store replicated entry using absolute index",
+              snapshotFollower.getLogEntries().size() == 1 &&
+              snapshotFollower.getLogEntries()[0].index == 3 &&
+              snapshotFollower.getLogEntries()[0].value == "Hyderabad");
+
+        check("Update last log metadata after snapshot replication",
+              snapshotFollower.getLastLogIndex() == 3 &&
+              snapshotFollower.getLastLogTerm() == 3);
+
+        check("Commit replicated entry after snapshot boundary",
+              snapshotFollower.getCommitIndex() == 3);
+    }
+
+    std::remove(snapshotReplicationFile.c_str());
+
+    // Test 2: Replace a conflicting uncommitted suffix after a snapshot.
+    {
+        PersistentRaftState savedState;
+        savedState.currentTerm = 3;
+        savedState.commitIndex = 2;
+
+        savedState.snapshot.lastIncludedIndex = 2;
+        savedState.snapshot.lastIncludedTerm = 2;
+        savedState.snapshot.keyValues["name"] = "Alice";
+
+        savedState.logEntries = {
+            {3, 2, LogOperation::PUT, "city", "OldCity"},
+            {4, 2, LogOperation::PUT, "course", "OldCourse"}
+        };
+
+        RaftStorage storage(snapshotReplicationFile);
+
+        check("Save follower state with an uncommitted suffix",
+              storage.save(savedState));
+
+        RaftNode conflictSnapshotFollower(
+            92, snapshotReplicationFile
+        );
+
+        LogEntry replacement3{
+            3, 3, LogOperation::PUT, "city", "Hyderabad"
+        };
+
+        LogEntry replacement4{
+            4, 3, LogOperation::PUT, "course", "AI&DS"
+        };
+
+        AppendEntriesMessage replacementMessage{
+            93, 92, 3, 2, 2,
+            {replacement3, replacement4}, 2
+        };
+
+        AppendEntriesResponseMessage result =
+            conflictSnapshotFollower.handleAppendEntries(
+                replacementMessage
+            );
+
+        check("Accept replacement suffix after snapshot boundary",
+              result.success && result.matchIndex == 4);
+
+        check("Replace conflicting entries at absolute indexes",
+              conflictSnapshotFollower.getLogEntries().size() == 2 &&
+              conflictSnapshotFollower.getLogEntries()[0].index == 3 &&
+              conflictSnapshotFollower.getLogEntries()[0].value ==
+                  "Hyderabad" &&
+              conflictSnapshotFollower.getLogEntries()[1].index == 4 &&
+              conflictSnapshotFollower.getLogEntries()[1].value ==
+                  "AI&DS");
+
+        check("Preserve snapshot boundary after suffix replacement",
+              conflictSnapshotFollower.getSnapshot().lastIncludedIndex == 2 &&
+              conflictSnapshotFollower.getSnapshot().lastIncludedTerm == 2);
+
+        check("Update last log metadata after suffix replacement",
+              conflictSnapshotFollower.getLastLogIndex() == 4 &&
+              conflictSnapshotFollower.getLastLogTerm() == 3);
+    }
+
+    std::remove(snapshotReplicationFile.c_str());
     // Replicated state machine tests.
     std::cout << "\n===== State Machine Tests =====\n\n";
 
@@ -716,6 +835,173 @@ int main() {
 
     check("Reject NOOP containing a key",
           !stateNode.appendLogEntry(invalidNoop));
+
+    // Snapshot installation tests.
+    std::cout << "\n===== Snapshot Installation Tests =====\n\n";
+
+    const std::string installSnapshotFile =
+        "raft_install_snapshot_test.db";
+
+    std::remove(installSnapshotFile.c_str());
+
+    // Test 1: Install a snapshot and preserve a matching suffix.
+    {
+        RaftNode installFollower(94, installSnapshotFile);
+        installFollower.becomeFollower(5);
+
+        installFollower.appendLogEntry(
+            {1, 2, LogOperation::PUT, "old", "one"}
+        );
+        installFollower.appendLogEntry(
+            {2, 3, LogOperation::PUT, "old", "two"}
+        );
+        installFollower.appendLogEntry(
+            {3, 4, LogOperation::PUT, "course", "C++"}
+        );
+
+        RaftSnapshot incoming;
+        incoming.lastIncludedIndex = 2;
+        incoming.lastIncludedTerm = 3;
+        incoming.keyValues["name"] = "Alice";
+
+        LogEntry dedupEntry{
+            1, 2, LogOperation::PUT, "name", "Alice"
+        };
+        dedupEntry.clientId = "install-test-client";
+        dedupEntry.requestId = 101;
+        incoming.deduplicationEntries.push_back(dedupEntry);
+
+        check("Install valid snapshot with matching boundary",
+              installFollower.installSnapshot(incoming));
+
+        check("Preserve matching log suffix after installation",
+              installFollower.getLogEntries().size() == 1 &&
+              installFollower.getLogEntries()[0].index == 3 &&
+              installFollower.getLogEntries()[0].value == "C++");
+
+        check("Restore snapshot key-value data",
+              installFollower.getValue(
+                  "name",
+                  storedValue
+              ) && storedValue == "Alice");
+
+        check("Update snapshot commit and applied indexes",
+              installFollower.getCommitIndex() == 2 &&
+              installFollower.getLastApplied() == 2);
+
+        check("Preserve snapshot deduplication history",
+              installFollower.getSnapshot()
+                  .deduplicationEntries.size() == 1);
+    }
+
+    // Test 2: Recover the installed snapshot after restart.
+    {
+        RaftNode recoveredInstallFollower(
+            94,
+            installSnapshotFile
+        );
+
+        check("Recover installed snapshot boundary after restart",
+              recoveredInstallFollower.getSnapshot()
+                  .lastIncludedIndex == 2 &&
+              recoveredInstallFollower.getSnapshot()
+                  .lastIncludedTerm == 3);
+
+        check("Recover retained suffix after restart",
+              recoveredInstallFollower.getLogEntries().size() == 1 &&
+              recoveredInstallFollower.getLogEntries()[0].index == 3);
+
+        check("Recover snapshot state-machine data after restart",
+              recoveredInstallFollower.getValue(
+                  "name",
+                  storedValue
+              ) && storedValue == "Alice");
+
+        check("Recover deduplication history after restart",
+              recoveredInstallFollower.getSnapshot()
+                  .deduplicationEntries.size() == 1);
+    }
+
+    std::remove(installSnapshotFile.c_str());
+
+    // Test 3: Discard a suffix when its boundary term conflicts.
+    {
+        RaftNode conflictingInstallFollower(95);
+        conflictingInstallFollower.becomeFollower(5);
+
+        conflictingInstallFollower.appendLogEntry(
+            {1, 2, LogOperation::PUT, "old", "one"}
+        );
+        conflictingInstallFollower.appendLogEntry(
+            {2, 4, LogOperation::PUT, "old", "two"}
+        );
+        conflictingInstallFollower.appendLogEntry(
+            {3, 4, LogOperation::PUT, "course", "old"}
+        );
+
+        RaftSnapshot incoming;
+        incoming.lastIncludedIndex = 2;
+        incoming.lastIncludedTerm = 3;
+        incoming.keyValues["name"] = "Bob";
+
+        check("Install snapshot with conflicting local boundary",
+              conflictingInstallFollower.installSnapshot(incoming));
+
+        check("Discard incompatible local suffix",
+              conflictingInstallFollower.getLogEntries().empty());
+
+        check("Set last log metadata to installed snapshot boundary",
+              conflictingInstallFollower.getLastLogIndex() == 2 &&
+              conflictingInstallFollower.getLastLogTerm() == 3);
+
+        check("Replace state-machine data with installed snapshot",
+              conflictingInstallFollower.getValue(
+                  "name",
+                  storedValue
+              ) && storedValue == "Bob");
+    }
+
+    // Test 4: Reject invalid and stale snapshots safely.
+    {
+        RaftNode safeFollower(96);
+        safeFollower.becomeFollower(5);
+
+        safeFollower.appendLogEntry(
+            {1, 2, LogOperation::PUT, "name", "Alice"}
+        );
+        safeFollower.appendLogEntry(
+            {2, 3, LogOperation::PUT, "city", "Hyderabad"}
+        );
+        safeFollower.advanceCommitIndex(2);
+
+        RaftSnapshot invalidSnapshot;
+        invalidSnapshot.lastIncludedTerm = 3;
+
+        check("Reject snapshot with zero boundary index",
+              !safeFollower.installSnapshot(invalidSnapshot));
+
+        RaftSnapshot staleSnapshot;
+        staleSnapshot.lastIncludedIndex = 1;
+        staleSnapshot.lastIncludedTerm = 2;
+        staleSnapshot.keyValues["name"] = "StaleValue";
+
+        check("Ignore snapshot older than committed state",
+              safeFollower.installSnapshot(staleSnapshot));
+
+        check("Keep existing committed index after stale snapshot",
+              safeFollower.getCommitIndex() == 2);
+
+        check("Keep existing committed data after stale snapshot",
+              safeFollower.getValue(
+                  "name",
+                  storedValue
+              ) && storedValue == "Alice");
+
+        check("Do not install stale snapshot boundary",
+              safeFollower.getSnapshot().lastIncludedIndex == 0);
+    }
+
+    std::remove(installSnapshotFile.c_str());
     // Final summary.
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';

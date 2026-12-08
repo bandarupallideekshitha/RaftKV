@@ -27,10 +27,12 @@ int main() {
 
     const std::string committedFile =
         "raft_committed_recovery_test.db";
+    const std::string snapshotFile = "raft_snapshot_recovery_test.db";
 
     std::remove(filename.c_str());
     std::remove(followerFile.c_str());
     std::remove(committedFile.c_str());
+    std::remove(snapshotFile.c_str());
 
     std::cout << "===== Raft Node Persistence Tests =====\n\n";
 
@@ -290,10 +292,192 @@ int main() {
               !restartedNode.getValue("student", value));
     }
 
+    // Test 7: Snapshot and remaining log entries survive restart.
+    {
+        const std::string snapshotFile =
+            "raft_snapshot_recovery_test.db";
+
+        PersistentRaftState snapshotState;
+
+        snapshotState.currentTerm = 3;
+        snapshotState.votedFor = -1;
+        snapshotState.commitIndex = 3;
+
+        snapshotState.snapshot.lastIncludedIndex = 2;
+        snapshotState.snapshot.lastIncludedTerm = 2;
+
+        snapshotState.snapshot.keyValues["name"] = "Alice";
+
+        snapshotState.snapshot.deduplicationEntries.push_back(
+            LogEntry{
+                1,
+                1,
+                LogOperation::PUT,
+                "name",
+                "Alice",
+                "snapshot-test-client",
+                42
+            }
+        );
+
+        snapshotState.logEntries.push_back(
+            LogEntry{
+                3,
+                3,
+                LogOperation::PUT,
+                "department",
+                "AI&DS",
+                "snapshot-test-client",
+                43
+            }
+        );
+
+        RaftStorage storage(snapshotFile);
+
+        bool saved = storage.save(snapshotState);
+
+        check("Save snapshot recovery test state", saved);
+
+        if (saved) {
+            RaftNode restartedNode(104, snapshotFile);
+
+            check("Restore snapshot boundary index",
+                  restartedNode.getLastLogIndex() == 3);
+
+            check("Restore snapshot boundary and suffix term",
+                  restartedNode.getLastLogTerm() == 3);
+
+            check("Restore committed index",
+                  restartedNode.getCommitIndex() == 3);
+
+            check("Restore last applied index",
+                  restartedNode.getLastApplied() == 3);
+
+            check("Restore only remaining suffix entry",
+                  restartedNode.getLogEntries().size() == 1 &&
+                  restartedNode.getLogEntries()[0].index == 3);
+
+            std::string value;
+
+            bool nameFound =
+                restartedNode.getValue("name", value);
+
+            check("Restore snapshot key-value data",
+                  nameFound && value == "Alice");
+
+            bool departmentFound =
+                restartedNode.getValue("department", value);
+
+            check("Replay committed suffix after snapshot",
+                  departmentFound && value == "AI&DS");
+        }
+    }
+    // Test 8: Create a snapshot and compact committed log entries.
+    {
+        std::remove(snapshotFile.c_str());
+
+        RaftNode node(105, snapshotFile);
+        node.becomeCandidate();
+
+        LogEntry firstEntry{
+            1, 1, LogOperation::PUT,
+            "name", "Alice", "snapshot-client", 101
+        };
+
+        LogEntry secondEntry{
+            2, 1, LogOperation::PUT,
+            "city", "Hyderabad", "snapshot-client", 102
+        };
+
+        LogEntry thirdEntry{
+            3, 1, LogOperation::PUT,
+            "department", "AI&DS", "snapshot-client", 103
+        };
+
+        bool firstAppend = node.appendLogEntry(firstEntry);
+        bool secondAppend = node.appendLogEntry(secondEntry);
+        bool thirdAppend = node.appendLogEntry(thirdEntry);
+
+        check("Append three entries before snapshot",
+              firstAppend && secondAppend && thirdAppend);
+
+        node.advanceCommitIndex(2);
+
+        check("Apply only the first two committed entries",
+              node.getLastApplied() == 2);
+
+        check("Reject snapshot beyond the applied index",
+              !node.createSnapshot(3));
+
+        bool snapshotCreated = node.createSnapshot(2);
+
+        check("Create snapshot at committed applied index",
+              snapshotCreated);
+
+        check("Compact first two log entries",
+              node.getLogEntries().size() == 1 &&
+              node.getLogEntries()[0].index == 3);
+
+        check("Preserve last log index after compaction",
+              node.getLastLogIndex() == 3);
+
+        check("Record correct snapshot boundary",
+              node.getSnapshot().lastIncludedIndex == 2 &&
+              node.getSnapshot().lastIncludedTerm == 1);
+
+        check("Preserve both client request identities",
+              node.getSnapshot().deduplicationEntries.size() == 2);
+
+        std::string value;
+
+        check("Preserve snapshot key-value data",
+              node.getValue("name", value) && value == "Alice");
+
+        check("Preserve second committed value",
+              node.getValue("city", value) &&
+              value == "Hyderabad");
+
+        check("Do not apply uncommitted suffix entry",
+              !node.getValue("department", value));
+    }
+
+    // Restart after compaction and apply the remaining suffix.
+    {
+        RaftNode restartedNode(105, snapshotFile);
+
+        check("Restore snapshot boundary after compaction",
+              restartedNode.getSnapshot().lastIncludedIndex == 2);
+
+        check("Restore deduplication history after compaction",
+              restartedNode.getSnapshot().deduplicationEntries.size() == 2);
+
+        check("Restore remaining suffix entry",
+              restartedNode.getLogEntries().size() == 1 &&
+              restartedNode.getLogEntries()[0].index == 3);
+
+        check("Restore commit and applied indexes",
+              restartedNode.getCommitIndex() == 2 &&
+              restartedNode.getLastApplied() == 2);
+
+        std::string value;
+
+        check("Recover snapshot data after restart",
+              restartedNode.getValue("name", value) &&
+              value == "Alice");
+
+        restartedNode.advanceCommitIndex(3);
+
+        check("Apply remaining suffix after restart",
+              restartedNode.getLastApplied() == 3 &&
+              restartedNode.getValue("department", value) &&
+              value == "AI&DS");
+    }
+
     // Clean up test database files.
     std::remove(filename.c_str());
     std::remove(followerFile.c_str());
     std::remove(committedFile.c_str());
+    std::remove(snapshotFile.c_str());
 
     std::cout << "\n===== Test Summary =====\n";
     std::cout << "Passed: " << passed << '\n';

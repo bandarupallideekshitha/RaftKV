@@ -49,6 +49,25 @@ public:
         const std::vector<char>& data,
         AppendEntriesResponseMessage& message
     );
+    // InstallSnapshot
+    static std::vector<char> serialize(
+        const InstallSnapshotMessage& message
+    );
+
+    static bool deserialize(
+        const std::vector<char>& data,
+        InstallSnapshotMessage& message
+    );
+
+    // InstallSnapshot response
+    static std::vector<char> serialize(
+        const InstallSnapshotResponseMessage& message
+    );
+
+    static bool deserialize(
+        const std::vector<char>& data,
+        InstallSnapshotResponseMessage& message
+    );
 };
 
 #endif

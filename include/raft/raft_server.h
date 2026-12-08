@@ -32,8 +32,9 @@ using IncomingRaftMessage = std::variant<
     RequestVoteMessage,
     RequestVoteResponseMessage,
     AppendEntriesMessage,
-    AppendEntriesResponseMessage
->;
+    AppendEntriesResponseMessage,
+    InstallSnapshotMessage,
+    InstallSnapshotResponseMessage>;
 
 // Holds a received client request and its open TCP connection.
 struct IncomingClientRequest {
@@ -192,14 +193,24 @@ private:
     void handleAppendEntriesResponse(
         const AppendEntriesResponseMessage& message
     );
+    void handleInstallSnapshot(
+        const InstallSnapshotMessage& message
+    );
+
+    void handleInstallSnapshotResponse(
+        const InstallSnapshotResponseMessage& message
+    );
 
     void sendVoteRequests();
+
+    void sendInstallSnapshot(int peerId);
 
     void sendAppendEntries(int peerId);
 
     void sendHeartbeats();
 
     void updateLeaderCommitIndex();
+    void maybeCreateSnapshot();
 
     void sendClientResponse(
         SOCKET clientSocket,

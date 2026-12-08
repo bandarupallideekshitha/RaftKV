@@ -20,6 +20,7 @@ RaftNode::RaftNode(
       commitIndex(0),
       lastApplied(0),
       logEntries(),
+      snapshot(),
       stateMachine(),
       persistenceFile(file),
       raftStorage(file) {
@@ -44,6 +45,7 @@ bool RaftNode::persistState() const {
     persistentState.currentTerm = currentTerm;
     persistentState.votedFor = votedFor;
     persistentState.commitIndex = commitIndex;
+    persistentState.snapshot = snapshot;
     persistentState.logEntries = logEntries;
 
     return raftStorage.save(persistentState);
@@ -84,12 +86,13 @@ void RaftNode::restorePersistentState() {
     votedFor = recoveredState.votedFor;
     commitIndex = recoveredState.commitIndex;
 
+    snapshot = std::move(recoveredState.snapshot);
     logEntries = std::move(recoveredState.logEntries);
 
     if (logEntries.empty()) {
 
-        lastLogIndex = 0;
-        lastLogTerm = 0;
+        lastLogIndex = snapshot.lastIncludedIndex;
+        lastLogTerm = snapshot.lastIncludedTerm;
 
     } else {
 
@@ -97,9 +100,15 @@ void RaftNode::restorePersistentState() {
         lastLogTerm = logEntries.back().term;
     }
 
-    lastApplied = 0;
+    // Restore snapshot data before replaying the remaining log.
+    if (!stateMachine.replaceAll(snapshot.keyValues)) {
+        throw std::runtime_error(
+            "Unable to restore Raft snapshot data."
+        );
+    }
 
-    // Rebuild the state machine from committed log entries.
+    lastApplied = snapshot.lastIncludedIndex;
+
     applyCommittedEntries();
 
     if (lastApplied != commitIndex) {
@@ -147,6 +156,10 @@ const std::vector<LogEntry>& RaftNode::getLogEntries() const {
     return logEntries;
 }
 
+const RaftSnapshot& RaftNode::getSnapshot() const {
+    return snapshot;
+}
+
 bool RaftNode::getValue(
     const std::string& key,
     std::string& value
@@ -157,11 +170,27 @@ bool RaftNode::getValue(
 // Apply committed log entries in their original order.
 void RaftNode::applyCommittedEntries() {
 
-    while (lastApplied < commitIndex &&
-           lastApplied < logEntries.size()) {
+    while (lastApplied < commitIndex) {
+
+        const std::uint64_t nextIndex = lastApplied + 1;
+
+        if (nextIndex <= snapshot.lastIncludedIndex) {
+            return;
+        }
+
+        const std::uint64_t offset =
+            nextIndex - snapshot.lastIncludedIndex - 1;
+
+        if (offset >= logEntries.size()) {
+            return;
+        }
 
         const LogEntry& entry =
-            logEntries[static_cast<std::size_t>(lastApplied)];
+            logEntries[static_cast<std::size_t>(offset)];
+
+        if (entry.index != nextIndex) {
+            return;
+        }
 
         if (entry.operation == LogOperation::PUT) {
 
@@ -185,6 +214,264 @@ void RaftNode::applyCommittedEntries() {
     }
 }
 
+// Create a snapshot and compact the log through the supplied index.
+bool RaftNode::createSnapshot(std::uint64_t index) {
+
+    // Only snapshot the complete state currently applied by this node.
+    if (index == 0 ||
+        index <= snapshot.lastIncludedIndex ||
+        index != lastApplied ||
+        index > commitIndex) {
+        return false;
+    }
+
+    const std::uint64_t offset =
+        index - snapshot.lastIncludedIndex - 1;
+
+    if (offset >= logEntries.size()) {
+        return false;
+    }
+
+    const std::size_t compactedCount =
+        static_cast<std::size_t>(offset + 1);
+
+    const LogEntry& boundaryEntry = logEntries[compactedCount - 1];
+
+    if (boundaryEntry.index != index) {
+        return false;
+    }
+
+    // Construct the replacement snapshot without changing live state.
+    RaftSnapshot newSnapshot;
+    newSnapshot.lastIncludedIndex = index;
+    newSnapshot.lastIncludedTerm = boundaryEntry.term;
+    newSnapshot.keyValues = stateMachine.getAll();
+
+    // Preserve request identities from the already compacted history.
+    newSnapshot.deduplicationEntries = snapshot.deduplicationEntries;
+
+    // Add request identities from the log entries being compacted.
+    for (std::size_t i = 0; i < compactedCount; i++) {
+
+        const LogEntry& entry = logEntries[i];
+
+        const std::uint64_t expectedIndex =
+            snapshot.lastIncludedIndex + i + 1;
+
+        if (entry.index != expectedIndex) {
+            return false;
+        }
+
+        if (entry.clientId.empty() && entry.requestId == 0) {
+            continue;
+        }
+
+        if (entry.clientId.empty() || entry.requestId == 0) {
+            return false;
+        }
+
+        if (entry.operation == LogOperation::NOOP) {
+            continue;
+        }
+
+        bool alreadyRecorded = false;
+
+        for (const LogEntry& saved :
+             newSnapshot.deduplicationEntries) {
+
+            if (saved.clientId == entry.clientId &&
+                saved.requestId == entry.requestId) {
+
+                // A request identity must always describe the same operation.
+                if (saved.operation != entry.operation ||
+                    saved.key != entry.key ||
+                    saved.value != entry.value) {
+                    return false;
+                }
+
+                alreadyRecorded = true;
+                break;
+            }
+        }
+
+        if (!alreadyRecorded) {
+            newSnapshot.deduplicationEntries.push_back(entry);
+        }
+    }
+
+    // Preserve the un-compacted suffix.
+    std::vector<LogEntry> newLogEntries(
+        logEntries.begin() + compactedCount,
+        logEntries.end()
+    );
+
+    // Keep the old state so a failed disk write can be rolled back.
+    RaftSnapshot previousSnapshot = snapshot;
+    std::vector<LogEntry> previousLogEntries = logEntries;
+    const std::uint64_t previousLastLogIndex = lastLogIndex;
+    const std::uint64_t previousLastLogTerm = lastLogTerm;
+
+    snapshot = newSnapshot;
+    logEntries = newLogEntries;
+
+    lastLogIndex = logEntries.empty()
+        ? snapshot.lastIncludedIndex
+        : logEntries.back().index;
+
+    lastLogTerm = logEntries.empty()
+        ? snapshot.lastIncludedTerm
+        : logEntries.back().term;
+
+    // Persist snapshot and remaining log together.
+    if (!persistState()) {
+        snapshot = previousSnapshot;
+        logEntries = previousLogEntries;
+        lastLogIndex = previousLastLogIndex;
+        lastLogTerm = previousLastLogTerm;
+        return false;
+    }
+
+    return true;
+}
+
+// Install a snapshot received from the current Raft leader.
+bool RaftNode::installSnapshot(
+    const RaftSnapshot& incomingSnapshot
+) {
+
+    const std::uint64_t snapshotIndex =
+        incomingSnapshot.lastIncludedIndex;
+
+    const std::uint64_t snapshotTerm =
+        incomingSnapshot.lastIncludedTerm;
+
+    // Reject malformed snapshot boundaries.
+    if (snapshotIndex == 0 ||
+        snapshotTerm == 0 ||
+        snapshotTerm > currentTerm) {
+        return false;
+    }
+
+    // Never move the committed state backwards.
+    if (snapshotIndex <= commitIndex ||
+        snapshotIndex <= snapshot.lastIncludedIndex) {
+        return true;
+    }
+
+    // Validate snapshot key-value data.
+    for (const auto& item : incomingSnapshot.keyValues) {
+        if (item.first.empty()) {
+            return false;
+        }
+    }
+
+    // Validate deduplication history.
+    for (std::size_t i = 0;
+         i < incomingSnapshot.deduplicationEntries.size();
+         ++i) {
+
+        const LogEntry& entry =
+            incomingSnapshot.deduplicationEntries[i];
+
+        if (entry.index == 0 ||
+            entry.index > snapshotIndex ||
+            entry.term == 0 ||
+            entry.term > snapshotTerm ||
+            entry.clientId.empty() ||
+            entry.requestId == 0 ||
+            entry.key.empty() ||
+            (entry.operation != LogOperation::PUT &&
+             entry.operation != LogOperation::DELETE)) {
+            return false;
+        }
+
+        for (std::size_t j = 0; j < i; ++j) {
+            const LogEntry& previous =
+                incomingSnapshot.deduplicationEntries[j];
+
+            if (previous.clientId == entry.clientId &&
+                previous.requestId == entry.requestId) {
+                return false;
+            }
+
+            if (previous.index == entry.index) {
+                return false;
+            }
+        }
+    }
+
+    // Retain the suffix only if the local log agrees
+    // with the incoming snapshot at its boundary.
+    std::vector<LogEntry> replacementLog;
+
+    if (snapshotIndex > snapshot.lastIncludedIndex &&
+        snapshotIndex <= lastLogIndex) {
+
+        const std::uint64_t boundaryOffset =
+            snapshotIndex - snapshot.lastIncludedIndex - 1;
+
+        if (boundaryOffset < logEntries.size()) {
+
+            const LogEntry& localBoundary =
+                logEntries[static_cast<std::size_t>(boundaryOffset)];
+
+            if (localBoundary.index == snapshotIndex &&
+                localBoundary.term == snapshotTerm) {
+
+                replacementLog.assign(
+                    logEntries.begin() + boundaryOffset + 1,
+                    logEntries.end()
+                );
+            }
+        }
+    }
+
+    // Save the previous state so a persistence failure
+    // cannot leave the node partially updated.
+    const RaftSnapshot previousSnapshot = snapshot;
+    const std::vector<LogEntry> previousLog = logEntries;
+    const std::uint64_t previousLastLogIndex = lastLogIndex;
+    const std::uint64_t previousLastLogTerm = lastLogTerm;
+    const std::uint64_t previousCommitIndex = commitIndex;
+    const std::uint64_t previousLastApplied = lastApplied;
+
+    const auto previousKeyValues = stateMachine.getAll();
+
+    if (!stateMachine.replaceAll(incomingSnapshot.keyValues)) {
+        return false;
+    }
+
+    snapshot = incomingSnapshot;
+    logEntries = std::move(replacementLog);
+
+    lastLogIndex = logEntries.empty()
+        ? snapshotIndex
+        : logEntries.back().index;
+
+    lastLogTerm = logEntries.empty()
+        ? snapshotTerm
+        : logEntries.back().term;
+
+    commitIndex = snapshotIndex;
+    lastApplied = snapshotIndex;
+
+    // Persist the snapshot and retained suffix atomically.
+    if (!persistState()) {
+
+        snapshot = previousSnapshot;
+        logEntries = previousLog;
+        lastLogIndex = previousLastLogIndex;
+        lastLogTerm = previousLastLogTerm;
+        commitIndex = previousCommitIndex;
+        lastApplied = previousLastApplied;
+
+        stateMachine.replaceAll(previousKeyValues);
+
+        return false;
+    }
+
+    return true;
+}
 // Advance commit index without moving it backwards.
 void RaftNode::advanceCommitIndex(std::uint64_t index) {
 
@@ -253,11 +540,11 @@ bool RaftNode::appendLogEntry(const LogEntry& entry) {
         logEntries.pop_back();
 
         lastLogIndex = logEntries.empty()
-            ? 0
+            ? snapshot.lastIncludedIndex
             : logEntries.back().index;
 
         lastLogTerm = logEntries.empty()
-            ? 0
+            ? snapshot.lastIncludedTerm
             : logEntries.back().term;
 
         return false;
@@ -410,8 +697,6 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
     const AppendEntriesMessage& message
 ) {
 
-    // Echo the request ID so the leader can identify
-    // which replication request this response belongs to.
     AppendEntriesResponseMessage response{
         nodeId,
         message.from,
@@ -431,7 +716,6 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         return response;
     }
 
-    // Persist a higher term before processing the request.
     if (message.term > currentTerm) {
 
         try {
@@ -442,27 +726,53 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         }
 
     } else if (state != NodeState::FOLLOWER) {
-
         state = NodeState::FOLLOWER;
     }
 
     response.term = currentTerm;
 
-    // Validate the previous log entry.
+    // The leader cannot replicate from an index older than
+    // the snapshot boundary. Snapshot installation is required.
+    if (message.prevLogIndex < snapshot.lastIncludedIndex) {
+        return response;
+    }
+
+    // Validate the previous log entry using absolute indexes.
     std::uint64_t localPreviousTerm = 0;
 
-    if (message.prevLogIndex == 0) {
+    if (message.prevLogIndex == 0 &&
+        snapshot.lastIncludedIndex == 0) {
 
         localPreviousTerm = 0;
 
-    } else if (message.prevLogIndex <= logEntries.size()) {
+    } else if (
+        message.prevLogIndex == snapshot.lastIncludedIndex) {
 
-        localPreviousTerm =
-            logEntries[message.prevLogIndex - 1].term;
+        localPreviousTerm = snapshot.lastIncludedTerm;
 
-    } else if (message.prevLogIndex == lastLogIndex) {
+    } else if (message.prevLogIndex <= lastLogIndex) {
 
-        // Supports existing metadata-only test cases.
+        const std::uint64_t offset =
+            message.prevLogIndex - snapshot.lastIncludedIndex - 1;
+
+        if (offset >= logEntries.size()) {
+            return response;
+        }
+
+        const LogEntry& previousEntry =
+            logEntries[static_cast<std::size_t>(offset)];
+
+        if (previousEntry.index != message.prevLogIndex) {
+            return response;
+        }
+
+        localPreviousTerm = previousEntry.term;
+
+    } else if (
+        message.prevLogIndex == lastLogIndex &&
+        logEntries.empty()) {
+
+        // Preserve compatibility with metadata-only test cases.
         localPreviousTerm = lastLogTerm;
 
     } else {
@@ -471,6 +781,12 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
 
     if (message.prevLogIndex > lastLogIndex ||
         localPreviousTerm != message.prevLogTerm) {
+        return response;
+    }
+
+    if (!message.entries.empty() &&
+        message.prevLogIndex ==
+            std::numeric_limits<std::uint64_t>::max()) {
         return response;
     }
 
@@ -488,18 +804,32 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
              entry.key.empty() &&
              entry.value.empty());
 
-        if (expectedIndex == 0 ||
-            entry.index != expectedIndex ||
+        if (entry.index != expectedIndex ||
             entry.term > currentTerm ||
             entry.term < previousTerm ||
             !validOperation) {
             return response;
         }
 
-        if (entry.index <= logEntries.size()) {
+        if (entry.index <= snapshot.lastIncludedIndex) {
+            return response;
+        }
+
+        if (entry.index <= lastLogIndex) {
+
+            const std::uint64_t offset =
+                entry.index - snapshot.lastIncludedIndex - 1;
+
+            if (offset >= logEntries.size()) {
+                return response;
+            }
 
             const LogEntry& localEntry =
-                logEntries[entry.index - 1];
+                logEntries[static_cast<std::size_t>(offset)];
+
+            if (localEntry.index != entry.index) {
+                return response;
+            }
 
             if (localEntry.term != entry.term &&
                 entry.index <= commitIndex) {
@@ -507,7 +837,6 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
             }
 
         } else if (entry.index <= lastLogIndex) {
-
             return response;
         }
 
@@ -525,35 +854,44 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         previousTerm = entry.term;
     }
 
-    // Keep a copy in case disk persistence fails.
+    // Preserve the original state in case persistence fails.
     std::vector<LogEntry> previousLog = logEntries;
 
-    std::uint64_t previousLastLogIndex = lastLogIndex;
-    std::uint64_t previousLastLogTerm = lastLogTerm;
+    const std::uint64_t previousLastLogIndex = lastLogIndex;
+    const std::uint64_t previousLastLogTerm = lastLogTerm;
 
     bool logChanged = false;
 
     // Append entries and replace conflicting suffixes.
     for (const LogEntry& entry : message.entries) {
 
-        if (entry.index <= logEntries.size()) {
+        if (entry.index <= lastLogIndex) {
+
+            const std::uint64_t offset =
+                entry.index - snapshot.lastIncludedIndex - 1;
 
             const LogEntry& localEntry =
-                logEntries[entry.index - 1];
+                logEntries[static_cast<std::size_t>(offset)];
 
             if (localEntry.term == entry.term) {
                 continue;
             }
 
+            if (entry.index <= commitIndex) {
+                return response;
+            }
+
             logEntries.erase(
-                logEntries.begin() + (entry.index - 1),
+                logEntries.begin() +
+                    static_cast<std::ptrdiff_t>(offset),
                 logEntries.end()
             );
 
-            lastLogIndex = logEntries.size();
+            lastLogIndex =
+                snapshot.lastIncludedIndex + logEntries.size();
 
             lastLogTerm = logEntries.empty()
-                ? 0
+                ? snapshot.lastIncludedTerm
                 : logEntries.back().term;
 
             logChanged = true;
@@ -570,7 +908,7 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
         }
     }
 
-    // Persist replicated log entries before acknowledging.
+    // Persist replicated entries before acknowledging.
     if (logChanged && !persistState()) {
 
         logEntries = std::move(previousLog);
@@ -583,24 +921,20 @@ AppendEntriesResponseMessage RaftNode::handleAppendEntries(
     }
 
     // Advance and persist the commit index.
-    std::uint64_t newCommitIndex =
+    const std::uint64_t newCommitIndex =
         message.leaderCommit < lastLogIndex
             ? message.leaderCommit
             : lastLogIndex;
 
     advanceCommitIndex(newCommitIndex);
 
-    // Do not acknowledge if a requested commit could not
-    // be persisted.
     if (newCommitIndex > commitIndex) {
         response.success = false;
         return response;
     }
 
-    // The request has been successfully processed.
     response.success = true;
 
-    // Confirm the highest index matched by this request.
     response.matchIndex = message.entries.empty()
         ? message.prevLogIndex
         : message.entries.back().index;

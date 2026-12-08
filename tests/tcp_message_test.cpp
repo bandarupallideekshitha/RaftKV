@@ -167,6 +167,92 @@ int main() {
         "AppendEntriesResponse contents and replication fields match"
     );
 
+
+    // Test 5: InstallSnapshot (Node 1 -> Node 2).
+    InstallSnapshotMessage snapshotMessage;
+
+    snapshotMessage.from = 1;
+    snapshotMessage.to = 2;
+    snapshotMessage.term = 8;
+    snapshotMessage.requestId = 98765;
+    snapshotMessage.snapshot.lastIncludedIndex = 10;
+    snapshotMessage.snapshot.lastIncludedTerm = 7;
+
+    snapshotMessage.snapshot.keyValues.emplace("name", "Alice");
+    snapshotMessage.snapshot.keyValues.emplace("city", "Hyderabad");
+
+    LogEntry snapshotDedupEntry{
+        8, 7, LogOperation::PUT, "name", "Alice"
+    };
+    snapshotDedupEntry.clientId = "tcp-snapshot-client";
+    snapshotDedupEntry.requestId = 501;
+
+    snapshotMessage.snapshot.deduplicationEntries.push_back(
+        snapshotDedupEntry
+    );
+
+    InstallSnapshotMessage receivedSnapshot{};
+    bool snapshotReceived = false;
+
+    std::thread snapshotThread([&]() {
+        snapshotReceived = node2.receiveMessage(receivedSnapshot);
+    });
+
+    bool snapshotSent = node1.sendMessage(
+        "127.0.0.1", 55011, snapshotMessage
+    );
+
+    snapshotThread.join();
+
+    check(snapshotSent, "Send InstallSnapshot message");
+    check(snapshotReceived, "Receive InstallSnapshot message");
+    check(
+        receivedSnapshot.from == 1 &&
+        receivedSnapshot.to == 2 &&
+        receivedSnapshot.term == 8 &&
+        receivedSnapshot.requestId == 98765 &&
+        receivedSnapshot.snapshot.lastIncludedIndex == 10 &&
+        receivedSnapshot.snapshot.lastIncludedTerm == 7 &&
+        receivedSnapshot.snapshot.keyValues.size() == 2 &&
+        receivedSnapshot.snapshot.keyValues.at("name") == "Alice" &&
+        receivedSnapshot.snapshot.keyValues.at("city") == "Hyderabad" &&
+        receivedSnapshot.snapshot.deduplicationEntries.size() == 1 &&
+        receivedSnapshot.snapshot.deduplicationEntries[0].clientId ==
+            "tcp-snapshot-client" &&
+        receivedSnapshot.snapshot.deduplicationEntries[0].requestId == 501,
+        "InstallSnapshot contents match"
+    );
+
+    // Test 6: InstallSnapshotResponse (Node 2 -> Node 1).
+    InstallSnapshotResponseMessage snapshotResponse{
+        2, 1, 8, true, 98765, 10
+    };
+
+    InstallSnapshotResponseMessage receivedSnapshotResponse{};
+    bool snapshotResponseReceived = false;
+
+    std::thread snapshotResponseThread([&]() {
+        snapshotResponseReceived =
+            node1.receiveMessage(receivedSnapshotResponse);
+    });
+
+    bool snapshotResponseSent = node2.sendMessage(
+        "127.0.0.1", 55012, snapshotResponse
+    );
+
+    snapshotResponseThread.join();
+
+    check(snapshotResponseSent, "Send InstallSnapshotResponse message");
+    check(snapshotResponseReceived, "Receive InstallSnapshotResponse message");
+    check(
+        receivedSnapshotResponse.from == 2 &&
+        receivedSnapshotResponse.to == 1 &&
+        receivedSnapshotResponse.term == 8 &&
+        receivedSnapshotResponse.success &&
+        receivedSnapshotResponse.requestId == 98765 &&
+        receivedSnapshotResponse.lastIncludedIndex == 10,
+        "InstallSnapshotResponse contents match"
+    );
     node1.stop();
     node2.stop();
 

@@ -143,6 +143,14 @@ bool findRequest(
 ) {
     count = 0;
 
+    for (const auto& entry : state.snapshot.deduplicationEntries) {
+        if (entry.clientId == clientId &&
+            entry.requestId == requestId) {
+            result = entry;
+            ++count;
+        }
+    }
+
     for (const auto& entry : state.logEntries) {
         if (entry.clientId == clientId &&
             entry.requestId == requestId) {
@@ -574,6 +582,82 @@ int main() {
     check("Both majority nodes persist one committed copy",
           majorityNodesCommitted);
 
+    // Generate enough committed writes to trigger automatic snapshotting.
+    std::vector<ClientRequest> snapshotRequests;
+    bool snapshotWritesSucceeded = majorityNodesCommitted;
+
+    for (int requestNumber = 0;
+         requestNumber < 110 && snapshotWritesSucceeded;
+         ++requestNumber) {
+
+        ClientRequest request;
+        request.requestId = 93000 + requestNumber;
+        request.operation = ClientOperation::PUT;
+        request.key =
+            "snapshot-transfer-key-" + std::to_string(requestNumber);
+        request.value =
+            "snapshot-transfer-value-" + std::to_string(requestNumber);
+        request.clientId = "tcp-snapshot-transfer-client";
+
+        SOCKET clientSocket = INVALID_SOCKET;
+
+        if (!connectClientSocket(
+                clientPorts[majorityLeader], clientSocket)) {
+            snapshotWritesSucceeded = false;
+            break;
+        }
+
+        ClientResponse response;
+
+        snapshotWritesSucceeded =
+            sendRawRequest(clientSocket, request) &&
+            receiveRawResponse(clientSocket, response) &&
+            response.requestId == request.requestId &&
+            response.status == ClientStatus::SUCCESS;
+
+        closesocket(clientSocket);
+
+        if (snapshotWritesSucceeded) {
+            snapshotRequests.push_back(request);
+        }
+    }
+
+    check("Majority commits 110 writes during the partition",
+          snapshotWritesSucceeded &&
+          snapshotRequests.size() == 110);
+
+    PersistentRaftState leaderSnapshotState;
+    std::uint64_t expectedSnapshotIndex = 0;
+    LogEntry firstSnapshotRequestEntry;
+    int firstSnapshotRequestCount = 0;
+
+    bool leaderSnapshotCreated =
+        snapshotWritesSucceeded &&
+        loadState(
+            statePaths[majorityLeader],
+            leaderSnapshotState
+        ) &&
+        leaderSnapshotState.snapshot.lastIncludedIndex > 0 &&
+        leaderSnapshotState.snapshot.keyValues.count(
+            snapshotRequests.front().key
+        ) == 1 &&
+        findRequest(
+            leaderSnapshotState,
+            snapshotRequests.front().clientId,
+            snapshotRequests.front().requestId,
+            firstSnapshotRequestEntry,
+            firstSnapshotRequestCount
+        ) &&
+        firstSnapshotRequestCount == 1;
+
+    if (leaderSnapshotCreated) {
+        expectedSnapshotIndex =
+            leaderSnapshotState.snapshot.lastIncludedIndex;
+    }
+
+    check("Majority leader creates a snapshot containing client data",
+          leaderSnapshotCreated);
+
     // Restore every directed connection.
     for (auto& proxy : proxies) {
         proxy->setEnabled(true);
@@ -638,6 +722,70 @@ int main() {
 
     check("The isolated node catches up after reconnection",
           allNodesConverged);
+
+    // Verify that the isolated node installed the leader's snapshot.
+    bool isolatedSnapshotInstalled = false;
+
+    const auto snapshotRecoveryDeadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::seconds(18);
+
+    while (allNodesConverged &&
+           leaderSnapshotCreated &&
+           std::chrono::steady_clock::now() <
+               snapshotRecoveryDeadline) {
+
+        PersistentRaftState recoveredState;
+
+        if (loadState(statePaths[isolatedNode], recoveredState)) {
+            bool hasDeduplicationRecord = false;
+
+            for (const auto& entry :
+                 recoveredState.snapshot.deduplicationEntries) {
+                if (entry.clientId ==
+                        snapshotRequests.front().clientId &&
+                    entry.requestId ==
+                        snapshotRequests.front().requestId) {
+                    hasDeduplicationRecord = true;
+                    break;
+                }
+            }
+
+            auto valueIterator =
+                recoveredState.snapshot.keyValues.find(
+                    snapshotRequests.front().key
+                );
+
+            bool hasSnapshotValue =
+                valueIterator !=
+                    recoveredState.snapshot.keyValues.end() &&
+                valueIterator->second ==
+                    snapshotRequests.front().value;
+
+            isolatedSnapshotInstalled =
+                recoveredState.snapshot.lastIncludedIndex >=
+                    expectedSnapshotIndex &&
+                hasSnapshotValue &&
+                hasDeduplicationRecord;
+
+            if (isolatedSnapshotInstalled) {
+                break;
+            }
+        }
+
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(150)
+        );
+    }
+
+    check("Isolated node installs the snapshot over real TCP",
+          isolatedSnapshotInstalled);
+
+    check("Installed snapshot preserves key-value data",
+          isolatedSnapshotInstalled);
+
+    check("Installed snapshot preserves client deduplication history",
+          isolatedSnapshotInstalled);
 
     check("All three persisted logs contain exactly one committed copy",
           allNodesConverged);

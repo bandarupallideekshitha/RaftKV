@@ -230,6 +230,88 @@ int main() {
         preservedState.votedFor == 7
     );
 
+    // Test 11: Save and recover a version 4 snapshot.
+    const std::string snapshotFile = "raft_storage_snapshot_test.db";
+
+    PersistentRaftState snapshotState;
+
+    snapshotState.currentTerm = 3;
+    snapshotState.votedFor = 2;
+    snapshotState.commitIndex = 3;
+
+    snapshotState.snapshot.lastIncludedIndex = 2;
+    snapshotState.snapshot.lastIncludedTerm = 2;
+
+    snapshotState.snapshot.keyValues["name"] = "Alice";
+    snapshotState.snapshot.keyValues["college"] = "BVRIT Narsapur";
+
+    snapshotState.snapshot.deduplicationEntries.push_back({
+        1, 1, LogOperation::PUT,
+        "name", "Alice", "client-test", 42
+    });
+
+    snapshotState.logEntries.push_back({
+        3, 3, LogOperation::PUT,
+        "department", "AI&DS", "client-test", 43
+    });
+
+    RaftStorage snapshotStorage(snapshotFile);
+
+    check(
+        "Save version 4 snapshot with remaining log",
+        snapshotStorage.save(snapshotState)
+    );
+
+    PersistentRaftState recoveredSnapshot;
+
+    check(
+        "Load version 4 snapshot",
+        snapshotStorage.load(recoveredSnapshot)
+    );
+
+    check(
+        "Recover snapshot boundary",
+        recoveredSnapshot.snapshot.lastIncludedIndex == 2 &&
+        recoveredSnapshot.snapshot.lastIncludedTerm == 2
+    );
+
+    check(
+        "Recover snapshot key-value data",
+        recoveredSnapshot.snapshot.keyValues.size() == 2 &&
+        recoveredSnapshot.snapshot.keyValues.at("name") == "Alice" &&
+        recoveredSnapshot.snapshot.keyValues.at("college") == "BVRIT Narsapur"
+    );
+
+    check(
+        "Recover compacted client deduplication record",
+        recoveredSnapshot.snapshot.deduplicationEntries.size() == 1 &&
+        recoveredSnapshot.snapshot.deduplicationEntries[0].clientId == "client-test" &&
+        recoveredSnapshot.snapshot.deduplicationEntries[0].requestId == 42
+    );
+
+    check(
+        "Recover remaining log using absolute index",
+        recoveredSnapshot.logEntries.size() == 1 &&
+        recoveredSnapshot.logEntries[0].index == 3 &&
+        recoveredSnapshot.logEntries[0].key == "department"
+    );
+
+    check(
+        "Recover snapshot commit index",
+        recoveredSnapshot.commitIndex == 3
+    );
+
+    // Test 12: Reject a commit index below the snapshot boundary.
+    PersistentRaftState invalidSnapshotState = snapshotState;
+    invalidSnapshotState.commitIndex = 1;
+
+    check(
+        "Reject commit index below snapshot boundary",
+        !snapshotStorage.save(invalidSnapshotState)
+    );
+
+    std::remove(snapshotFile.c_str());
+    std::remove((snapshotFile + ".tmp").c_str());
     // Clean up test files.
     std::remove(filename.c_str());
     std::remove((filename + ".tmp").c_str());

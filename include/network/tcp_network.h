@@ -78,6 +78,20 @@ public:
     bool receiveMessage(AppendEntriesMessage& message);
     bool receiveMessage(AppendEntriesResponseMessage& message);
 
+    bool sendMessage(
+        const std::string& host,
+        int destinationPort,
+        const InstallSnapshotMessage& message
+    );
+
+    bool sendMessage(
+        const std::string& host,
+        int destinationPort,
+        const InstallSnapshotResponseMessage& message
+    );
+
+    bool receiveMessage(InstallSnapshotMessage& message);
+    bool receiveMessage(InstallSnapshotResponseMessage& message);
     int getNodeId() const;
     int getPort() const;
 };

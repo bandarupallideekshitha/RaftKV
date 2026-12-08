@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <type_traits>
+#include <set>
 
 namespace {
 
@@ -14,9 +15,12 @@ constexpr std::uint32_t REQUEST_VOTE = 1;
 constexpr std::uint32_t REQUEST_VOTE_RESPONSE = 2;
 constexpr std::uint32_t APPEND_ENTRIES = 3;
 constexpr std::uint32_t APPEND_ENTRIES_RESPONSE = 4;
+constexpr std::uint32_t INSTALL_SNAPSHOT = 5;
+constexpr std::uint32_t INSTALL_SNAPSHOT_RESPONSE = 6;
 
 constexpr std::uint32_t MAX_ENTRIES = 100000;
 constexpr std::uint32_t MAX_STRING_SIZE = 1024 * 1024;
+constexpr std::size_t MAX_MESSAGE_SIZE = 10 * 1024 * 1024;
 
 class Writer {
 public:
@@ -208,6 +212,134 @@ bool readLogEntry(Reader& reader, LogEntry& entry) {
     entry.operation = static_cast<LogOperation>(operation);
 
     return validLogEntry(entry);
+}
+
+
+// Validate snapshot contents before encoding or accepting them.
+bool validSnapshot(const RaftSnapshot& snapshot) {
+
+    if (snapshot.lastIncludedIndex == 0 ||
+        snapshot.lastIncludedTerm == 0 ||
+        snapshot.keyValues.size() > MAX_ENTRIES ||
+        snapshot.deduplicationEntries.size() > MAX_ENTRIES) {
+        return false;
+    }
+
+    for (const auto& entry : snapshot.keyValues) {
+        if (entry.first.empty() ||
+            entry.first.size() > MAX_STRING_SIZE ||
+            entry.second.size() > MAX_STRING_SIZE) {
+            return false;
+        }
+    }
+
+    std::set<std::pair<std::string, std::uint64_t>> identities;
+    std::set<std::uint64_t> indexes;
+
+    for (const LogEntry& entry : snapshot.deduplicationEntries) {
+
+        if (!validLogEntry(entry) ||
+            entry.index > snapshot.lastIncludedIndex ||
+            entry.clientId.empty() ||
+            entry.requestId == 0 ||
+            entry.operation == LogOperation::NOOP) {
+            return false;
+        }
+
+        if (!identities.emplace(
+                entry.clientId,
+                entry.requestId
+            ).second ||
+            !indexes.insert(entry.index).second) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void writeSnapshot(Writer& writer, const RaftSnapshot& snapshot) {
+
+    writer.writeNumber(snapshot.lastIncludedIndex);
+    writer.writeNumber(snapshot.lastIncludedTerm);
+
+    writer.writeNumber<std::uint32_t>(
+        static_cast<std::uint32_t>(snapshot.keyValues.size())
+    );
+
+    for (const auto& entry : snapshot.keyValues) {
+        writer.writeString(entry.first);
+        writer.writeString(entry.second);
+    }
+
+    writer.writeNumber<std::uint32_t>(
+        static_cast<std::uint32_t>(
+            snapshot.deduplicationEntries.size()
+        )
+    );
+
+    for (const LogEntry& entry : snapshot.deduplicationEntries) {
+        writeLogEntry(writer, entry);
+    }
+}
+
+bool readSnapshot(Reader& reader, RaftSnapshot& snapshot) {
+
+    RaftSnapshot result;
+
+    std::uint32_t keyValueCount = 0;
+    std::uint32_t deduplicationCount = 0;
+
+    if (!reader.readNumber(result.lastIncludedIndex) ||
+        !reader.readNumber(result.lastIncludedTerm) ||
+        !reader.readNumber(keyValueCount) ||
+        keyValueCount > MAX_ENTRIES) {
+        return false;
+    }
+
+    for (std::uint32_t i = 0; i < keyValueCount; i++) {
+
+        std::string key;
+        std::string value;
+
+        if (!reader.readString(key) ||
+            !reader.readString(value) ||
+            key.empty()) {
+            return false;
+        }
+
+        if (!result.keyValues.emplace(
+                std::move(key),
+                std::move(value)
+            ).second) {
+            return false;
+        }
+    }
+
+    if (!reader.readNumber(deduplicationCount) ||
+        deduplicationCount > MAX_ENTRIES) {
+        return false;
+    }
+
+    result.deduplicationEntries.reserve(deduplicationCount);
+
+    for (std::uint32_t i = 0; i < deduplicationCount; i++) {
+
+        LogEntry entry{};
+
+        if (!readLogEntry(reader, entry)) {
+            return false;
+        }
+
+        result.deduplicationEntries.push_back(std::move(entry));
+    }
+
+    if (!validSnapshot(result)) {
+        return false;
+    }
+
+    snapshot = std::move(result);
+    return true;
 }
 
 } // namespace
@@ -417,6 +549,122 @@ bool MessageSerializer::deserialize(
         !reader.finished() ||
         !validNodeId(result.from) ||
         !validNodeId(result.to)) {
+        return false;
+    }
+
+    message = result;
+    return true;
+}
+
+std::vector<char> MessageSerializer::serialize(
+    const InstallSnapshotMessage& message
+) {
+
+    if (!validNodeId(message.from) ||
+        !validNodeId(message.to) ||
+        message.term == 0 ||
+        message.requestId == 0 ||
+        !validSnapshot(message.snapshot)) {
+        return {};
+    }
+
+    Writer writer;
+    writeHeader(writer, INSTALL_SNAPSHOT);
+
+    writer.writeNumber<std::int32_t>(message.from);
+    writer.writeNumber<std::int32_t>(message.to);
+    writer.writeNumber(message.term);
+    writer.writeNumber(message.requestId);
+
+    writeSnapshot(writer, message.snapshot);
+
+    if (writer.data.size() > MAX_MESSAGE_SIZE) {
+        return {};
+    }
+
+    return writer.data;
+}
+
+bool MessageSerializer::deserialize(
+    const std::vector<char>& data,
+    InstallSnapshotMessage& message
+) {
+
+    if (data.empty() || data.size() > MAX_MESSAGE_SIZE) {
+        return false;
+    }
+
+    Reader reader(data);
+    InstallSnapshotMessage result{};
+
+    if (!readHeader(reader, INSTALL_SNAPSHOT) ||
+        !reader.readNumber(result.from) ||
+        !reader.readNumber(result.to) ||
+        !reader.readNumber(result.term) ||
+        !reader.readNumber(result.requestId) ||
+        !validNodeId(result.from) ||
+        !validNodeId(result.to) ||
+        result.term == 0 ||
+        result.requestId == 0 ||
+        !readSnapshot(reader, result.snapshot) ||
+        !reader.finished()) {
+        return false;
+    }
+
+    message = std::move(result);
+    return true;
+}
+
+std::vector<char> MessageSerializer::serialize(
+    const InstallSnapshotResponseMessage& message
+) {
+
+    if (!validNodeId(message.from) ||
+        !validNodeId(message.to) ||
+        message.term == 0 ||
+        message.requestId == 0 ||
+        (message.success && message.lastIncludedIndex == 0)) {
+        return {};
+    }
+
+    Writer writer;
+    writeHeader(writer, INSTALL_SNAPSHOT_RESPONSE);
+
+    writer.writeNumber<std::int32_t>(message.from);
+    writer.writeNumber<std::int32_t>(message.to);
+    writer.writeNumber(message.term);
+    writer.writeBool(message.success);
+    writer.writeNumber(message.requestId);
+    writer.writeNumber(message.lastIncludedIndex);
+
+    return writer.data;
+}
+
+bool MessageSerializer::deserialize(
+    const std::vector<char>& data,
+    InstallSnapshotResponseMessage& message
+) {
+
+    if (data.empty() || data.size() > MAX_MESSAGE_SIZE) {
+        return false;
+    }
+
+    Reader reader(data);
+    InstallSnapshotResponseMessage result{};
+
+    if (!readHeader(reader, INSTALL_SNAPSHOT_RESPONSE) ||
+        !reader.readNumber(result.from) ||
+        !reader.readNumber(result.to) ||
+        !reader.readNumber(result.term) ||
+        !reader.readBool(result.success) ||
+        !reader.readNumber(result.requestId) ||
+        !reader.readNumber(result.lastIncludedIndex) ||
+        !reader.finished() ||
+        !validNodeId(result.from) ||
+        !validNodeId(result.to) ||
+        result.term == 0 ||
+        result.requestId == 0 ||
+        (result.success && result.lastIncludedIndex == 0)) {
         return false;
     }
 

@@ -21,6 +21,13 @@ public:
     // Remove a key-value pair.
     bool remove(const std::string& key);
 
+    // Export the current state-machine contents.
+    const std::unordered_map<std::string, std::string>& getAll() const;
+
+    // Replace all state-machine contents with snapshot data.
+    bool replaceAll(
+        const std::unordered_map<std::string, std::string>& newData
+    );
     // Save records using safe file replacement.
     bool saveToFile(const std::string& filename);
 

@@ -846,6 +846,42 @@ bool TcpNetwork::receiveMessage(
     );
 }
 
+
+// Send InstallSnapshot.
+bool TcpNetwork::sendMessage(
+    const std::string& host,
+    int destinationPort,
+    const InstallSnapshotMessage& message
+) {
+    return sendTypedMessage(
+        *this, host, destinationPort, message, nodeId
+    );
+}
+
+// Send InstallSnapshot response.
+bool TcpNetwork::sendMessage(
+    const std::string& host,
+    int destinationPort,
+    const InstallSnapshotResponseMessage& message
+) {
+    return sendTypedMessage(
+        *this, host, destinationPort, message, nodeId
+    );
+}
+
+// Receive InstallSnapshot.
+bool TcpNetwork::receiveMessage(
+    InstallSnapshotMessage& message
+) {
+    return receiveTypedMessage(*this, message, nodeId);
+}
+
+// Receive InstallSnapshot response.
+bool TcpNetwork::receiveMessage(
+    InstallSnapshotResponseMessage& message
+) {
+    return receiveTypedMessage(*this, message, nodeId);
+}
 // Get node ID.
 int TcpNetwork::getNodeId() const {
     return nodeId;

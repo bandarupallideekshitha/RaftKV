@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "raft/log_entry.h"
+#include "storage/raft_storage.h"
 
 // Message sent by a candidate requesting a vote.
 struct RequestVoteMessage {
@@ -66,4 +66,26 @@ struct AppendEntriesResponseMessage {
     std::uint64_t matchIndex = 0;
 };
 
+// Message sent by a leader to install a compacted snapshot.
+struct InstallSnapshotMessage {
+    int from = 0;
+    int to = 0;
+
+    std::uint64_t term = 0;
+    std::uint64_t requestId = 0;
+
+    RaftSnapshot snapshot;
+};
+
+// Response sent after processing an InstallSnapshot request.
+struct InstallSnapshotResponseMessage {
+    int from = 0;
+    int to = 0;
+
+    std::uint64_t term = 0;
+    bool success = false;
+
+    std::uint64_t requestId = 0;
+    std::uint64_t lastIncludedIndex = 0;
+};
 #endif

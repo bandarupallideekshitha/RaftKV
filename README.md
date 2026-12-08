@@ -14,6 +14,10 @@ The project explores core distributed-systems concepts through a working impleme
 - **Fault Tolerance:** Supports continued operation when a minority of nodes become unavailable.
 - **Network Partition Simulation:** Tests minority isolation, majority leadership, write commitment, and recovery after network reconnection.
 - **Persistent Storage:** Stores Raft state and log information on disk.
+- **Raft Snapshotting:** Creates snapshots of committed state-machine data to reduce retained log size.
+- **Log Compaction:** Removes compacted log prefixes while preserving the snapshot boundary and remaining log suffix.
+- **Snapshot Recovery:** Transfers snapshots to lagging followers over TCP and resumes log replication after installation.
+- **Backward-Compatible Persistence:** Supports recovery from older storage formats alongside the current snapshot-aware format.
 - **TCP Communication:** Connects independent server processes using TCP sockets.
 - **Client Interface:** Supports PUT, GET, and DELETE operations.
 - **Leader Redirection:** Redirects clients to the current leader when necessary.
@@ -353,6 +357,44 @@ These tests use the in-memory `RaftCluster` and `SimulatedNetwork` crash/restart
 - Registered as an automated CTest integration test
 
 This test exercises actual operating-system process termination and restart on Windows, rather than an in-memory simulated crash.
+## Snapshotting and Log Compaction
+
+RaftKV implements snapshotting and log compaction to prevent the Raft log from growing indefinitely.
+
+### Snapshot Creation
+
+- Automatically checks for snapshot creation when the remaining log reaches 100 entries.
+- Creates snapshots through the latest committed and applied log index.
+- Stores state-machine key-value data and the snapshot boundary index and term.
+- Preserves client request deduplication history after compaction.
+- Retains log entries after the snapshot boundary for continued replication.
+
+### Persistent Snapshot Storage
+
+- Uses persistent storage format version 4 for snapshot-aware state.
+- Stores snapshot metadata, key-value data, deduplication records, and remaining log entries.
+- Maintains backward-compatible loading of storage formats versions 1, 2, and 3.
+- Uses temporary-file replacement when saving persistent state.
+
+### Snapshot Installation and Replication
+
+- Adds InstallSnapshot request and response messages to the Raft communication protocol.
+- Transfers snapshots to followers whose next required log index is behind the leader's compacted log boundary.
+- Validates incoming snapshot metadata and deduplication records.
+- Preserves a follower's existing log suffix when its boundary entry matches the incoming snapshot.
+- Discards an incompatible suffix when the snapshot boundary conflicts with the follower's log.
+- Resumes normal AppendEntries replication after successful snapshot installation.
+
+Snapshot messages currently have a 10 MiB maximum serialized size. Snapshot chunking for larger snapshots is a future improvement.
+
+### Snapshot Testing
+
+- Tests snapshot persistence and recovery.
+- Tests snapshot creation, log compaction, and preservation of remaining entries.
+- Tests snapshot installation, suffix preservation, and conflicting-log replacement.
+- Tests snapshot message serialization and TCP message exchange.
+- Tests real TCP snapshot transfer to a lagging follower during network partition recovery.
+- Full automated test suite: 22/22 tests passed in the latest verified run.
 ## Project Status
 
 RaftKV is an actively developed educational distributed-systems project. Its goal is to explore the engineering challenges involved in building a reliable distributed key-value database.
