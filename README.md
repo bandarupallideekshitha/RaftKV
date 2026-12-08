@@ -21,6 +21,8 @@ The project explores core distributed-systems concepts through a working impleme
 - **TCP Communication:** Connects independent server processes using TCP sockets.
 - **Client Interface:** Supports PUT, GET, and DELETE operations.
 - **Leader Redirection:** Redirects clients to the current leader when necessary.
+- **Client Retry Handling:** Uses bounded network retries while preserving request identity across retries within a client execution.
+- **Request Deduplication:** Prevents repeated client requests from creating duplicate committed operations.
 - **Automated Testing:** Includes unit, networking, persistence, and cluster recovery tests.
 
 ## Architecture
@@ -211,7 +213,7 @@ The client communicates with the selected node and can redirect requests to the 
 
 ## Automated Testing
 
-RaftKV includes 18 registered automated test suites covering:
+RaftKV includes 22 registered automated test suites covering:
 
 - Key-value storage
 - Raft node behavior
@@ -257,7 +259,7 @@ ctest --test-dir build --output-on-failure
 | Registered test suites | 22 |
 | Passed | 22 |
 | Failed | 0 |
-| Total time | 37.44 seconds |
+| Total time | 75.85 seconds |
 | Build | Successful |
 
 These results reflect the latest verified development run and should be updated after future changes.
@@ -289,34 +291,26 @@ The three-node RaftKV cluster was tested using real TCP communication between in
 
 | Scenario | Observed Result |
 |---|---|
-| Three-node leader election | Node 1 elected leader |
-| Client PUT and GET | Successful |
-| Stop Node 1 | Node 3 elected new leader |
-| PUT through Node 3 | Successfully committed by a Raft majority |
-| GET through Node 2 | Correct value returned through Node 3 |
-| Restart Node 1 | Rejoined as follower at term 1434 |
-| Persisted log comparison | Matching entry at index 45 on Nodes 1 and 3 |
+| Three-node leader election | Node 1 elected leader at term 1484 |
+| Client PUT, GET and DELETE | Successful |
+| Stop original leader Node 1 | Node 2 elected replacement leader at term 1486 |
+| PUT through Node 3 after failover | Successfully committed by a Raft majority |
+| GET through Node 3 | Returned `leader_changed` |
+| Restart Node 1 | Rejoined as follower at term 1486 |
+| GET through restarted Node 1 | Successfully returned `leader_changed` |
 
 ### Failover and Recovery Evidence
 
-The write committed after failover:
+The live three-process demonstration verified:
 
+- Original leader: Node 1
+- Replacement leader: Node 2
+- Client request sent through Node 3 after failover
 - Key: `failover_test`
-- Value: `node3_new_leader`
-
-Both Node 1 and Node 3 contained the following persisted log entry:
-
-`45 1434 PUT "failover_test" "node3_new_leader"`
-
-### Latest Automated Test Results
-
-- Registered test suites: 22
-- Passed: 22
-- Failed: 0
-- Total time: 37.44 seconds
-
-These results reflect the latest verified development run and should be updated after future changes.
-
+- Value: `leader_changed`
+- The write was committed by a Raft majority.
+- A quorum-confirmed read returned the correct value through Node 3.
+- After Node 1 restarted, it rejoined as a follower and returned the same value through a quorum-confirmed read.
 ### Randomized Partition and Recovery Testing
 
 - 30 deterministic randomized scenarios using seed 20261207
