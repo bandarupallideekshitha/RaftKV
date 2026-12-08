@@ -1,5 +1,5 @@
-#include "client/client_network.h"
-#include "client/client_serializer.h"
+#include "client/client_request_executor.h"
+
 
 #include <chrono>
 #include <cstdint>
@@ -10,7 +10,6 @@
 #include <random>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 
 // Load the persistent identity of this RaftKV client installation.
@@ -152,94 +151,53 @@ int main(int argc, char* argv[]) {
     request.clientId = loadOrCreateClientId();
 
     try {
-        ClientNetwork network(6000 + nodeId);
+        ClientExecutionResult execution =
+            ClientRequestExecutor::execute(
+                request,
+                "127.0.0.1",
+                6000 + nodeId
+            );
 
-        std::string host = "127.0.0.1";
-        int port = 6000 + nodeId;
-
-        // Limit redirects to prevent an endless redirect loop.
-        for (int attempt = 0; attempt < 4; ++attempt) {
-            std::vector<char> requestData;
-            std::vector<char> responseData;
-
-            if (!ClientMessageSerializer::serializeRequest(
-                    request, requestData)) {
-                std::cerr << "Request serialization failed.\n";
-                return 1;
-            }
-
-            std::cout << "Connecting to "
-                      << host << ":" << port << "...\n";
-
-            if (!network.exchangeMessage(
-                    host, port, requestData, responseData)) {
-                std::cerr << "TCP request failed.\n";
-                return 1;
-            }
-
-            ClientResponse response;
-
-            if (!ClientMessageSerializer::deserializeResponse(
-                    responseData, response)) {
-                std::cerr << "Invalid server response.\n";
-                return 1;
-            }
-
-            if (response.requestId != request.requestId) {
-                std::cerr << "Response request ID mismatch.\n";
-                return 1;
-            }
-
-            if (response.status == ClientStatus::NOT_LEADER) {
-                if (response.leaderHost.empty() ||
-                    response.leaderPort == 0) {
-                    std::cerr
-                        << "Leader address is not available.\n";
-                    return 1;
-                }
-
-                host = response.leaderHost;
-                port = response.leaderPort;
-
-                std::cout << "Redirecting to leader Node "
-                          << response.leaderId << "...\n";
-                continue;
-            }
-
-            std::cout << "\n===== RaftKV Response =====\n";
-            std::cout << "Message: " << response.message << '\n';
-
-            switch (response.status) {
-                case ClientStatus::SUCCESS:
-                    std::cout << "Status: SUCCESS\n";
-                    if (request.operation == ClientOperation::GET) {
-                        std::cout << "Value: " << response.value << '\n';
-                    }
-                    return 0;
-
-                case ClientStatus::NOT_FOUND:
-                    std::cout << "Status: NOT FOUND\n";
-                    return 1;
-
-                case ClientStatus::TIMEOUT:
-                    std::cout << "Status: TIMEOUT\n";
-                    return 1;
-
-                case ClientStatus::INVALID_REQUEST:
-                    std::cout << "Status: INVALID REQUEST\n";
-                    return 1;
-
-                case ClientStatus::INTERNAL_ERROR:
-                    std::cout << "Status: INTERNAL ERROR\n";
-                    return 1;
-
-                case ClientStatus::NOT_LEADER:
-                    break;
-            }
+        if (!execution.success) {
+            std::cerr << execution.error << '\n';
+            return 1;
         }
 
-        std::cerr << "Too many leader redirects.\n";
-        return 1;
+        const ClientResponse& response = execution.response;
+
+        std::cout << "\n===== RaftKV Response =====\n";
+        std::cout << "Message: " << response.message << '\n';
+
+        switch (response.status) {
+            case ClientStatus::SUCCESS:
+                std::cout << "Status: SUCCESS\n";
+
+                if (request.operation == ClientOperation::GET) {
+                    std::cout << "Value: " << response.value << '\n';
+                }
+
+                return 0;
+
+            case ClientStatus::NOT_FOUND:
+                std::cout << "Status: NOT FOUND\n";
+                return 1;
+
+            case ClientStatus::TIMEOUT:
+                std::cout << "Status: TIMEOUT\n";
+                return 1;
+
+            case ClientStatus::INVALID_REQUEST:
+                std::cout << "Status: INVALID REQUEST\n";
+                return 1;
+
+            case ClientStatus::INTERNAL_ERROR:
+                std::cout << "Status: INTERNAL ERROR\n";
+                return 1;
+
+            case ClientStatus::NOT_LEADER:
+                std::cerr << "Could not locate the Raft leader.\n";
+                return 1;
+        }
     }
     catch (const std::exception& error) {
         std::cerr << "Client error: " << error.what() << '\n';

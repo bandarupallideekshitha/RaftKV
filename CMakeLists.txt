@@ -220,11 +220,22 @@ add_executable(raft_server_pending_dedup_tests
 
 target_link_libraries(raft_server_pending_dedup_tests PRIVATE raft_server)
 
+# Client request executor retry integration tests
+add_executable(client_request_executor_tests
+    tests/client_request_executor_test.cpp
+    src/client/client_request_executor.cpp
+    src/client/client_network.cpp
+    src/client/client_serializer.cpp
+)
+
+target_include_directories(client_request_executor_tests PRIVATE include)
+target_link_libraries(client_request_executor_tests PRIVATE ws2_32)
 # RaftKV command-line client
 add_executable(raftkv_client
     src/client/client_main.cpp
     src/client/client_network.cpp
     src/client/client_serializer.cpp
+    src/client/client_request_executor.cpp
 )
 
 target_include_directories(raftkv_client PRIVATE include)
@@ -250,6 +261,7 @@ set(RAFTKV_TEST_TARGETS
     tcp_message_tests
     client_serializer_tests
     client_network_tests
+    client_request_executor_tests
     raft_server_client_dedup_tests
     raft_server_pending_dedup_tests
 )
