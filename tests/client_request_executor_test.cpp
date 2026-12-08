@@ -144,7 +144,198 @@ int main() {
     check(result.response.requestId == originalRequest.requestId,
           "Response request ID matches the original request.");
 
-    // Verify retries stop after the configured maximum.
+        // Verify automatic redirection to the known Raft leader.
+    constexpr int REDIRECT_PORT = 55123;
+    constexpr int LEADER_PORT = 55124;
+
+    ClientNetwork redirectServer(REDIRECT_PORT);
+    ClientNetwork leaderServer(LEADER_PORT);
+
+    bool redirectServersStarted =
+        redirectServer.start() && leaderServer.start();
+
+    check(
+        redirectServersStarted,
+        "Both redirect test servers started."
+    );
+
+    if (redirectServersStarted) {
+        std::vector<char> expectedRequestData;
+
+        bool requestSerialized =
+            ClientMessageSerializer::serializeRequest(
+                originalRequest,
+                expectedRequestData
+            );
+
+        bool redirectRequestReceived = false;
+        bool redirectRequestMatched = false;
+        bool redirectResponseSent = false;
+
+        bool leaderRequestReceived = false;
+        bool leaderRequestMatched = false;
+        bool leaderResponseSent = false;
+
+        std::thread redirectThread([&]() {
+            SOCKET clientSocket = INVALID_SOCKET;
+            std::vector<char> receivedData;
+
+            redirectRequestReceived =
+                redirectServer.receiveMessage(
+                    receivedData,
+                    clientSocket
+                );
+
+            if (!redirectRequestReceived) {
+                return;
+            }
+
+            redirectRequestMatched =
+                receivedData == expectedRequestData;
+
+            ClientRequest receivedRequest;
+
+            if (!ClientMessageSerializer::deserializeRequest(
+                    receivedData,
+                    receivedRequest)) {
+                closesocket(clientSocket);
+                return;
+            }
+
+            ClientResponse response;
+            response.requestId = receivedRequest.requestId;
+            response.status = ClientStatus::NOT_LEADER;
+            response.leaderId = 2;
+            response.leaderHost = "127.0.0.1";
+            response.leaderPort = LEADER_PORT;
+            response.message = "Redirecting to the current leader.";
+
+            std::vector<char> responseData;
+
+            if (!ClientMessageSerializer::serializeResponse(
+                    response,
+                    responseData)) {
+                closesocket(clientSocket);
+                return;
+            }
+
+            redirectResponseSent =
+                redirectServer.sendResponse(
+                    clientSocket,
+                    responseData
+                );
+        });
+
+        std::thread leaderThread([&]() {
+            SOCKET clientSocket = INVALID_SOCKET;
+            std::vector<char> receivedData;
+
+            leaderRequestReceived =
+                leaderServer.receiveMessage(
+                    receivedData,
+                    clientSocket
+                );
+
+            if (!leaderRequestReceived) {
+                return;
+            }
+
+            leaderRequestMatched =
+                receivedData == expectedRequestData;
+
+            ClientRequest receivedRequest;
+
+            if (!ClientMessageSerializer::deserializeRequest(
+                    receivedData,
+                    receivedRequest)) {
+                closesocket(clientSocket);
+                return;
+            }
+
+            ClientResponse response;
+            response.requestId = receivedRequest.requestId;
+            response.status = ClientStatus::SUCCESS;
+            response.leaderId = 2;
+            response.message = "Leader accepted the request.";
+
+            std::vector<char> responseData;
+
+            if (!ClientMessageSerializer::serializeResponse(
+                    response,
+                    responseData)) {
+                closesocket(clientSocket);
+                return;
+            }
+
+            leaderResponseSent =
+                leaderServer.sendResponse(
+                    clientSocket,
+                    responseData
+                );
+        });
+
+        ClientExecutionResult redirectResult;
+
+        if (requestSerialized) {
+            redirectResult = ClientRequestExecutor::execute(
+                originalRequest,
+                "127.0.0.1",
+                REDIRECT_PORT
+            );
+        }
+
+        redirectThread.join();
+        leaderThread.join();
+
+        redirectServer.stop();
+        leaderServer.stop();
+
+        check(
+            requestSerialized,
+            "Original request serialized for redirect test."
+        );
+
+        check(
+            redirectRequestReceived,
+            "Initial server received the client request."
+        );
+
+        check(
+            redirectRequestMatched,
+            "Initial server received the original request unchanged."
+        );
+
+        check(
+            redirectResponseSent,
+            "Initial server sent a NOT_LEADER redirect."
+        );
+
+        check(
+            leaderRequestReceived,
+            "Client contacted the redirected leader."
+        );
+
+        check(
+            leaderRequestMatched,
+            "Redirected request retained identical serialized bytes."
+        );
+
+        check(
+            leaderResponseSent,
+            "New leader sent a SUCCESS response."
+        );
+
+        check(
+            redirectResult.success &&
+            redirectResult.response.status == ClientStatus::SUCCESS,
+            "Executor completed successfully after leader redirection."
+        );
+    }
+    else {
+        redirectServer.stop();
+        leaderServer.stop();
+    }
+// Verify retries stop after the configured maximum.
     ClientExecutionResult exhaustedResult =
         ClientRequestExecutor::execute(
             originalRequest,
